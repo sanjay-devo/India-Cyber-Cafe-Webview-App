@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
         handleBackPress()
 
         if (savedInstanceState == null) {
-            binding.webView.loadUrl("https://indiacybercafe.com/india-cyber-cafe.html")
+            binding.webView.loadUrl("https://icc.indiacybercafe.com/")
         } else {
             binding.webView.restoreState(savedInstanceState)
         }
