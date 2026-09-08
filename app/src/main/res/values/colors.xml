@@ -2,4 +2,11 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="orange_start">#FF9933</color>
+    <color name="orange_end">#FF7700</color>
+    <color name="navy_blue">#000080</color>
+    <color name="blue_accent">#4B6CB7</color>
+    <color name="bg_light">#F8FAFC</color>
+    <color name="text_dark">#0F172A</color>
+    <color name="border_light">#E2E8F0</color>
 </resources>

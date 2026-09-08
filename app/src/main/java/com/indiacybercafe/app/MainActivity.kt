@@ -64,6 +64,11 @@ class MainActivity : AppCompatActivity() {
             binding.errorLayout.visibility = View.GONE
             binding.webView.reload()
         }
+
+        binding.btnEnter.setOnClickListener {
+            val intent = Intent(this, ComingSoonActivity::class.java)
+            startActivity(intent)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
