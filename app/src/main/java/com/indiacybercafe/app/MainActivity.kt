@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -43,6 +44,14 @@ class MainActivity : BaseActivity() {
     private var timeoutRunnable: Runnable? = null
 
     private val codeRegex = Regex("^[A-Za-z0-9_-]{43}$")
+
+    /** Code whose injection found window.ICCAppAuth undefined; retried once after onPageFinished. */
+    private var injectRetryCode: String? = null
+
+    companion object {
+        private const val TAG = "appAuthBridge"
+        private const val AUTH_TIMEOUT_MS = 45000L
+    }
 
     private val authBridge by lazy {
         AuthBridge(
@@ -128,23 +137,54 @@ class MainActivity : BaseActivity() {
             }
 
             lastHandledCode = code
-            authBridge.pendingCode = code
             intent.data = null
 
-            Log.d("appAuthBridge", "Code received, waiting for authentication")
+            Log.d(TAG, "Code received via intent")
             startAuthLoadingAndTimeout()
-
-            // Deliver code to WebView if page is already loaded
-            binding.webView.evaluateJavascript("window.ICCAppAuth && window.ICCAppAuth.redeemCode('$code')", null)
-            Log.d("appAuthBridge", "Injected redeemCode to WebView")
-
-            if (binding.webView.url.isNullOrEmpty()) {
-                binding.webView.loadUrl(webUrl)
-            }
-
+            deliverCode(code)
             return true
         }
         return false
+    }
+
+    /**
+     * Delivers a single-use code to the website exactly ONE way (redeeming it twice gives
+     * invalid_code):
+     *  - page already loaded -> inject window.ICCAppAuth.redeemCode(code), pendingCode stays null
+     *  - no page yet         -> keep pendingCode and load the site, which pulls it on load
+     */
+    private fun deliverCode(code: String) {
+        if (!binding.webView.url.isNullOrEmpty()) {
+            authBridge.pendingCode = null
+            Log.d(TAG, "Delivery: inject (page loaded: ${binding.webView.url})")
+            binding.webView.post { injectRedeem(code, isRetry = false) }
+        } else {
+            authBridge.pendingCode = code
+            Log.d(TAG, "Delivery: pending (no page yet), loading $webUrl")
+            binding.webView.loadUrl(webUrl)
+        }
+    }
+
+    private fun injectRedeem(code: String, isRetry: Boolean) {
+        val js = "(function(){if(window.ICCAppAuth&&window.ICCAppAuth.redeemCode){" +
+                "window.ICCAppAuth.redeemCode('$code');return 'injected';}return 'missing';})()"
+        binding.webView.evaluateJavascript(js) { value ->
+            val res = value?.trim('"') ?: "null"
+            Log.d(TAG, "Inject result=$res retry=$isRetry")
+            if (res == "injected") {
+                injectRetryCode = null
+            } else if (!isRetry) {
+                // ICCAppAuth not ready yet: retry once after the next onPageFinished.
+                injectRetryCode = code
+                Log.d(TAG, "ICCAppAuth undefined, will retry after onPageFinished")
+            } else {
+                // Retry also failed. The code was never redeemed, so hand it over via pull instead.
+                injectRetryCode = null
+                authBridge.pendingCode = code
+                Log.d(TAG, "Retry injection failed, falling back to pending pull + reload")
+                binding.webView.loadUrl(webUrl)
+            }
+        }
     }
 
     private fun startAuthLoadingAndTimeout() {
@@ -156,11 +196,11 @@ class MainActivity : BaseActivity() {
         timeoutRunnable?.let { timeoutHandler.removeCallbacks(it) }
         timeoutRunnable = Runnable {
             if (isAuthInProgress) {
-                Log.d("appAuthBridge", "Authentication timeout after 20s")
+                Log.d(TAG, "Authentication timeout after ${AUTH_TIMEOUT_MS / 1000}s (no onAuthResult)")
                 showAuthFailure("Login link expired or timed out, please try again")
             }
         }
-        timeoutHandler.postDelayed(timeoutRunnable!!, 20000)
+        timeoutHandler.postDelayed(timeoutRunnable!!, AUTH_TIMEOUT_MS)
     }
 
     private fun handleAuthResultJson(json: String) {
@@ -171,11 +211,23 @@ class MainActivity : BaseActivity() {
             val ok = resObj.optBoolean("ok", false)
 
             if (ok) {
-                Log.d("appAuthBridge", "Redeemed successfully")
+                Log.d(TAG, "Redeemed successfully")
                 isAuthInProgress = false
+                injectRetryCode = null
                 binding.layoutAuthLoading.visibility = View.GONE
                 binding.layoutWebError.visibility = View.GONE
                 binding.webView.visibility = View.VISIBLE
+                // Optional safety net: if the page still doesn't see a signed-in user, reload once.
+                binding.webView.postDelayed({
+                    binding.webView.evaluateJavascript(
+                        "(function(){try{return !!(window.ICCAppAuth&&window.ICCAppAuth.status().signedIn);}catch(e){return false;}})()"
+                    ) { signedIn ->
+                        if (signedIn != "true") {
+                            Log.d(TAG, "ok=true but page not signed in, reloading")
+                            binding.webView.reload()
+                        }
+                    }
+                }, 1500)
             } else {
                 val error = resObj.optString("error", "unknown_error")
                 Log.d("appAuthBridge", "Failed: $error")
@@ -183,8 +235,10 @@ class MainActivity : BaseActivity() {
                 val isExpiredOrInvalid = error == "invalid_code" || error == "expired_code" || error == "missing_code"
                 val displayMsg = if (isExpiredOrInvalid) {
                     "Login link expired, please try again"
-                } else if (error == "network_error") {
+                } else if (error == "network_error" || error == "network_timeout") {
                     "Network error during authentication. Please check your connection and try again."
+                } else if (error == "signin_timeout") {
+                    "Sign-in took too long. Please try again."
                 } else {
                     "Authentication failed: $error"
                 }
@@ -245,6 +299,11 @@ class MainActivity : BaseActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 binding.progressBar.visibility = View.GONE
+                Log.d(TAG, "onPageFinished url=$url")
+                injectRetryCode?.let { code ->
+                    injectRetryCode = null
+                    binding.webView.post { injectRedeem(code, isRetry = true) }
+                }
             }
 
             override fun onReceivedError(
@@ -281,10 +340,9 @@ class MainActivity : BaseActivity() {
                     if (!code.isNullOrEmpty() && codeRegex.matches(code)) {
                         if (code != lastHandledCode) {
                             lastHandledCode = code
-                            authBridge.pendingCode = code
-                            Log.d("appAuthBridge", "Code received via shouldOverrideUrlLoading")
+                            Log.d(TAG, "Code received via shouldOverrideUrlLoading")
                             startAuthLoadingAndTimeout()
-                            binding.webView.evaluateJavascript("window.ICCAppAuth && window.ICCAppAuth.redeemCode('$code')", null)
+                            deliverCode(code)
                         }
                     }
                     return true
@@ -303,6 +361,14 @@ class MainActivity : BaseActivity() {
         }
 
         binding.webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                val msg = consoleMessage?.message() ?: return super.onConsoleMessage(consoleMessage)
+                if (msg.contains("appAuthBridge")) {
+                    Log.d(TAG, "[web] $msg (${consoleMessage?.sourceId()}:${consoleMessage?.lineNumber()})")
+                }
+                return super.onConsoleMessage(consoleMessage)
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (!isAuthInProgress) {
                     if (newProgress < 100) {
