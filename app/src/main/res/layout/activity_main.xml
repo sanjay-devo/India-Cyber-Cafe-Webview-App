@@ -26,6 +26,34 @@
         android:indeterminateTint="@color/brand_saffron"
         android:visibility="gone" />
 
+    <!-- Full Screen Authentication Loading Overlay -->
+    <LinearLayout
+        android:id="@+id/layoutAuthLoading"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/screen_background"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="32dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:indeterminateTint="@color/brand_saffron" />
+
+        <TextView
+            android:id="@+id/tvAuthStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:text="Completing Google Sign-In...\nPlease wait"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp" />
+    </LinearLayout>
+
     <!-- Error & Retry View Overlay -->
     <LinearLayout
         android:id="@+id/layoutWebError"

@@ -40,6 +40,7 @@ class MainActivity : BaseActivity() {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var isExchangingCode = false
     private val processedCodes = Collections.synchronizedSet(HashSet<String>())
+    private var pendingCustomToken: String? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -100,12 +101,9 @@ class MainActivity : BaseActivity() {
             val code = data.getQueryParameter("code")
             if (!code.isNullOrEmpty()) {
                 if (processedCodes.contains(code)) {
-                    // Code was already redeemed or is currently redeeming; do not re-send to server
                     return true
                 }
                 processedCodes.add(code)
-
-                // Clear intent data to prevent re-processing on Activity recreation
                 intent.data = null
 
                 redeemExchangeCode(code)
@@ -117,13 +115,17 @@ class MainActivity : BaseActivity() {
 
     private fun redeemExchangeCode(code: String) {
         isExchangingCode = true
-        binding.progressBar.visibility = View.VISIBLE
+        runOnUiThread {
+            binding.layoutAuthLoading.visibility = View.VISIBLE
+            binding.tvAuthStatus.text = "Completing Google Sign-In...\nPlease wait"
+            binding.layoutWebError.visibility = View.GONE
+        }
 
         Thread {
             var conn: HttpURLConnection? = null
             try {
-                val url = URL("https://b.indiacybercafe.com/api/auth/redeem-exchange-code")
-                conn = url.openConnection() as HttpURLConnection
+                var endpointUrl = "https://b.indiacybercafe.com/api/auth/mobile-session-exchange"
+                conn = URL(endpointUrl).openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 conn.setRequestProperty("Accept", "application/json")
@@ -133,6 +135,7 @@ class MainActivity : BaseActivity() {
 
                 val jsonBody = JSONObject().apply {
                     put("code", code)
+                    put("action", "redeem")
                 }
 
                 OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
@@ -140,7 +143,26 @@ class MainActivity : BaseActivity() {
                     writer.flush()
                 }
 
-                val statusCode = conn.responseCode
+                var statusCode = conn.responseCode
+
+                if (statusCode == 404 || statusCode == 405) {
+                    conn.disconnect()
+                    endpointUrl = "https://b.indiacybercafe.com/api/auth/redeem-exchange-code"
+                    conn = URL(endpointUrl).openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    conn.setRequestProperty("Accept", "application/json")
+                    conn.doOutput = true
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 15000
+
+                    OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                        writer.write(jsonBody.toString())
+                        writer.flush()
+                    }
+                    statusCode = conn.responseCode
+                }
+
                 val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
                 val responseText = if (stream != null) {
                     BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
@@ -151,36 +173,28 @@ class MainActivity : BaseActivity() {
                 } else JSONObject()
 
                 if (statusCode in 200..299) {
-                    val customToken = resJson.optString("customToken", "")
+                    val customToken = resJson.optString("customToken", resJson.optString("token", ""))
                     if (customToken.isNotEmpty()) {
+                        pendingCustomToken = customToken
                         runOnUiThread {
-                            isExchangingCode = false
-                            signInWebViewWithCustomToken(customToken)
+                            binding.tvAuthStatus.text = "Authenticating session with Website..."
+                            binding.webView.loadUrl(webUrl)
                         }
                     } else {
-                        val errMsg = resJson.optString("error", "No custom token returned")
+                        val errMsg = resJson.optString("error", "No custom token returned by server")
                         runOnUiThread {
-                            isExchangingCode = false
-                            binding.progressBar.visibility = View.GONE
-                            Toast.makeText(this, "Session exchange error: $errMsg", Toast.LENGTH_LONG).show()
-                            binding.webView.loadUrl(webUrl)
+                            showAuthFailure(errMsg)
                         }
                     }
                 } else {
                     val errMsg = resJson.optString("error", resJson.optString("message", "HTTP $statusCode error"))
                     runOnUiThread {
-                        isExchangingCode = false
-                        binding.progressBar.visibility = View.GONE
-                        Toast.makeText(this, "Authentication error: $errMsg", Toast.LENGTH_LONG).show()
-                        binding.webView.loadUrl(webUrl)
+                        showAuthFailure(errMsg)
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    isExchangingCode = false
-                    binding.progressBar.visibility = View.GONE
-                    Toast.makeText(this, "Connection error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                    binding.webView.loadUrl(webUrl)
+                    showAuthFailure("Connection error: ${e.localizedMessage}")
                 }
             } finally {
                 conn?.disconnect()
@@ -188,47 +202,74 @@ class MainActivity : BaseActivity() {
         }.start()
     }
 
+    private fun showAuthFailure(message: String) {
+        isExchangingCode = false
+        binding.layoutAuthLoading.visibility = View.GONE
+        binding.layoutWebError.visibility = View.VISIBLE
+        binding.tvWebErrorMsg.text = "Authentication failed: $message"
+        binding.webView.visibility = View.GONE
+    }
+
     private fun signInWebViewWithCustomToken(customToken: String) {
-        binding.progressBar.visibility = View.VISIBLE
+        runOnUiThread {
+            binding.layoutAuthLoading.visibility = View.VISIBLE
+            binding.tvAuthStatus.text = "Signing into website profile...\nPlease wait"
+        }
 
         val script = """
             (function() {
                 try {
                     var token = '$customToken';
+                    var attempts = 0;
+                    var maxAttempts = 40;
 
-                    window.dispatchEvent(new CustomEvent('icc_native_custom_token', {
-                        detail: { customToken: token }
-                    }));
+                    function doSignIn() {
+                        attempts++;
 
-                    if (window.ICC_AUTH_BOOTSTRAP && typeof window.ICC_AUTH_BOOTSTRAP === 'function') {
-                        window.ICC_AUTH_BOOTSTRAP(token);
-                        return;
-                    }
+                        if (window.ICC_AUTH_BOOTSTRAP && typeof window.ICC_AUTH_BOOTSTRAP === 'function') {
+                            window.ICC_AUTH_BOOTSTRAP(token);
+                            return;
+                        }
 
-                    window.postMessage({ type: 'ICC_NATIVE_CUSTOM_TOKEN', customToken: token }, '*');
+                        window.dispatchEvent(new CustomEvent('icc_native_custom_token', {
+                            detail: { customToken: token }
+                        }));
 
-                    function executeSignIn() {
+                        window.postMessage({ type: 'ICC_NATIVE_CUSTOM_TOKEN', customToken: token }, '*');
+
                         if (window.firebase && window.firebase.auth) {
                             var auth = window.firebase.auth();
                             auth.signInWithCustomToken(token)
-                                .then(function() {
-                                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                                .then(function(userCredential) {
+                                    if (window.IccNativeApp && window.IccNativeApp.onAuthSuccess) {
+                                        window.IccNativeApp.onAuthSuccess();
+                                    } else {
+                                        window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                                    }
                                 })
-                                .catch(function(e) {
-                                    console.error('Custom token sign-in error:', e);
-                                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                                .catch(function(err) {
+                                    console.error('Custom token error:', err);
+                                    if (window.IccNativeApp && window.IccNativeApp.onAuthError) {
+                                        window.IccNativeApp.onAuthError(err.message || 'Custom token authentication failed');
+                                    }
                                 });
+                            return;
+                        }
+
+                        if (attempts < maxAttempts) {
+                            setTimeout(doSignIn, 250);
                         } else {
-                            setTimeout(function() {
-                                if (window.location.pathname === '/app-auth/open' || window.location.pathname === '/app-auth/callback') {
-                                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
-                                }
-                            }, 500);
+                            if (window.IccNativeApp && window.IccNativeApp.onAuthError) {
+                                window.IccNativeApp.onAuthError('Website Firebase SDK initialization timed out');
+                            }
                         }
                     }
-                    executeSignIn();
+
+                    doSignIn();
                 } catch(e) {
-                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                    if (window.IccNativeApp && window.IccNativeApp.onAuthError) {
+                        window.IccNativeApp.onAuthError(e.message || 'Authentication script exception');
+                    }
                 }
             })();
         """.trimIndent()
@@ -257,13 +298,21 @@ class MainActivity : BaseActivity() {
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                binding.progressBar.visibility = View.VISIBLE
-                binding.layoutWebError.visibility = View.GONE
+                if (!isExchangingCode) {
+                    binding.progressBar.visibility = View.VISIBLE
+                    binding.layoutWebError.visibility = View.GONE
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 binding.progressBar.visibility = View.GONE
+
+                val token = pendingCustomToken
+                if (!token.isNullOrEmpty()) {
+                    pendingCustomToken = null
+                    signInWebViewWithCustomToken(token)
+                }
             }
 
             override fun onReceivedError(
@@ -274,6 +323,7 @@ class MainActivity : BaseActivity() {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     binding.progressBar.visibility = View.GONE
+                    binding.layoutAuthLoading.visibility = View.GONE
                     binding.layoutWebError.visibility = View.VISIBLE
                     binding.webView.visibility = View.GONE
                 }
@@ -285,7 +335,6 @@ class MainActivity : BaseActivity() {
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
 
-                // Intercept Google Login to open in Chrome Custom Tabs
                 if (isGoogleAuthUrl(url)) {
                     val targetUrl = if (url.contains("app_mode=")) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
                     launchChromeCustomTab(targetUrl)
@@ -306,10 +355,12 @@ class MainActivity : BaseActivity() {
 
         binding.webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (newProgress < 100) {
-                    binding.progressBar.visibility = View.VISIBLE
-                } else {
-                    binding.progressBar.visibility = View.GONE
+                if (!isExchangingCode) {
+                    if (newProgress < 100) {
+                        binding.progressBar.visibility = View.VISIBLE
+                    } else {
+                        binding.progressBar.visibility = View.GONE
+                    }
                 }
             }
 
@@ -368,6 +419,7 @@ class MainActivity : BaseActivity() {
     private fun setupListeners() {
         binding.btnRetryWeb.setOnClickListener {
             binding.layoutWebError.visibility = View.GONE
+            binding.layoutAuthLoading.visibility = View.GONE
             binding.webView.visibility = View.VISIBLE
             binding.webView.loadUrl(webUrl)
         }
@@ -413,6 +465,23 @@ class MainActivity : BaseActivity() {
             runOnUiThread {
                 val googleUrl = if (url.isNotEmpty()) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
                 launchChromeCustomTab(googleUrl)
+            }
+        }
+
+        @JavascriptInterface
+        fun onAuthSuccess() {
+            runOnUiThread {
+                isExchangingCode = false
+                binding.layoutAuthLoading.visibility = View.GONE
+                binding.layoutWebError.visibility = View.GONE
+                binding.webView.visibility = View.VISIBLE
+            }
+        }
+
+        @JavascriptInterface
+        fun onAuthError(error: String) {
+            runOnUiThread {
+                showAuthFailure(error)
             }
         }
 
