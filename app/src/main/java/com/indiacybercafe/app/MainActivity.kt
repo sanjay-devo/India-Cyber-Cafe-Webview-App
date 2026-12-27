@@ -81,6 +81,12 @@ class MainActivity : BaseActivity() {
                     val googleUrl = if (url.isNotEmpty()) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
                     launchChromeCustomTab(googleUrl)
                 }
+            },
+            onOpenExternalUrlCallback = { url ->
+                runOnUiThread {
+                    Log.d(TAG, "openExternalUrl -> Custom Tab")
+                    launchCustomTabExact(url)
+                }
             }
         )
     }
@@ -141,6 +147,22 @@ class MainActivity : BaseActivity() {
         if (data.host == "b.indiacybercafe.com" &&
             (path.startsWith("/app-auth/open") || path.startsWith("/app-auth/callback"))
         ) {
+            // Google Drive connect (or any non-login flow) returning from the Custom Tab.
+            val next = data.getQueryParameter("next")
+            if (data.getQueryParameter("code").isNullOrEmpty() && !next.isNullOrEmpty()) {
+                intent.data = null
+                if (next.startsWith("/") && !next.startsWith("//")) {
+                    val sep = if (next.contains("?")) "&" else "?"
+                    val target = "https://b.indiacybercafe.com$next${sep}app_mode=1"
+                    Log.d(TAG, "Return from Custom Tab, loading $target")
+                    binding.layoutWebError.visibility = View.GONE
+                    binding.webView.visibility = View.VISIBLE
+                    binding.webView.loadUrl(target)
+                    return true
+                }
+                return false
+            }
+
             val code = data.getQueryParameter("code")
             if (code.isNullOrEmpty() || !codeRegex.matches(code)) {
                 Log.d("appAuthBridge", "Ignored intent: Code is null or does not match 43-char regex format")
@@ -347,6 +369,13 @@ class MainActivity : BaseActivity() {
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
 
+                // Google Drive (or other non-login) OAuth consent: open the exact URL in a Custom Tab
+                // (Google blocks OAuth inside WebViews). login_hint in the URL pre-selects the account.
+                if (isGoogleDriveOAuthUrl(url)) {
+                    launchCustomTabExact(url)
+                    return true
+                }
+
                 // If website loads /auth/google-start or accounts.google.com, open in Chrome Custom Tabs
                 if (isGoogleAuthUrl(url)) {
                     val targetUrl = if (url.contains("app_mode=")) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
@@ -421,6 +450,20 @@ class MainActivity : BaseActivity() {
                 }
                 return true
             }
+        }
+    }
+
+    private fun isGoogleDriveOAuthUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("accounts.google.com") &&
+                (lower.contains("googleapis.com%2fauth%2fdrive") || lower.contains("googleapis.com/auth/drive"))
+    }
+
+    private fun launchCustomTabExact(url: String) {
+        try {
+            CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }
     }
 
@@ -507,8 +550,15 @@ class MainActivity : BaseActivity() {
 
 class AuthBridge(
     private val onResultCallback: (String) -> Unit,
-    private val onOpenGoogleLoginCallback: (String) -> Unit
+    private val onOpenGoogleLoginCallback: (String) -> Unit,
+    private val onOpenExternalUrlCallback: (String) -> Unit = {}
 ) {
+    /** Opens an https URL exactly as given in a Chrome Custom Tab (e.g. Google Drive OAuth consent). */
+    @JavascriptInterface
+    fun openExternalUrl(url: String) {
+        if (url.startsWith("https://")) onOpenExternalUrlCallback(url)
+    }
+
     @Volatile
     var pendingCode: String? = null
 
