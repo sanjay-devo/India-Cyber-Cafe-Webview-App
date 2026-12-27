@@ -30,6 +30,8 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Collections
+import java.util.HashSet
 
 class MainActivity : BaseActivity() {
 
@@ -37,6 +39,7 @@ class MainActivity : BaseActivity() {
     private val webUrl = "https://b.indiacybercafe.com/?app_mode=1"
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var isExchangingCode = false
+    private val processedCodes = Collections.synchronizedSet(HashSet<String>())
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -89,11 +92,22 @@ class MainActivity : BaseActivity() {
 
     private fun handleAuthCallbackIntent(intent: Intent?): Boolean {
         val data = intent?.data ?: return false
+        val path = data.path ?: ""
+
         if (data.host == "b.indiacybercafe.com" &&
-            (data.path?.startsWith("/app-auth/open") == true || data.path?.startsWith("/app-auth/callback") == true)
+            (path.startsWith("/app-auth/open") || path.startsWith("/app-auth/callback"))
         ) {
             val code = data.getQueryParameter("code")
-            if (!code.isNullOrEmpty() && !isExchangingCode) {
+            if (!code.isNullOrEmpty()) {
+                if (processedCodes.contains(code)) {
+                    // Code was already redeemed or is currently redeeming; do not re-send to server
+                    return true
+                }
+                processedCodes.add(code)
+
+                // Clear intent data to prevent re-processing on Activity recreation
+                intent.data = null
+
                 redeemExchangeCode(code)
                 return true
             }
@@ -106,48 +120,58 @@ class MainActivity : BaseActivity() {
         binding.progressBar.visibility = View.VISIBLE
 
         Thread {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://b.indiacybercafe.com/api/auth/redeem-exchange-code")
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 conn.setRequestProperty("Accept", "application/json")
                 conn.doOutput = true
-                conn.connectTimeout = 10000
-                conn.readTimeout = 10000
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
 
                 val jsonBody = JSONObject().apply {
                     put("code", code)
                 }
 
-                OutputStreamWriter(conn.outputStream).use { writer ->
+                OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
                     writer.write(jsonBody.toString())
                     writer.flush()
                 }
 
-                if (conn.responseCode == 200) {
-                    val response = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                    val resJson = JSONObject(response)
-                    val customToken = resJson.optString("customToken", "")
+                val statusCode = conn.responseCode
+                val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+                val responseText = if (stream != null) {
+                    BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
+                } else ""
 
+                val resJson = if (responseText.isNotEmpty()) {
+                    try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
+                } else JSONObject()
+
+                if (statusCode in 200..299) {
+                    val customToken = resJson.optString("customToken", "")
                     if (customToken.isNotEmpty()) {
                         runOnUiThread {
                             isExchangingCode = false
                             signInWebViewWithCustomToken(customToken)
                         }
                     } else {
+                        val errMsg = resJson.optString("error", "No custom token returned")
                         runOnUiThread {
                             isExchangingCode = false
                             binding.progressBar.visibility = View.GONE
-                            Toast.makeText(this, "Session exchange failed", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Session exchange error: $errMsg", Toast.LENGTH_LONG).show()
                             binding.webView.loadUrl(webUrl)
                         }
                     }
                 } else {
+                    val errMsg = resJson.optString("error", resJson.optString("message", "HTTP $statusCode error"))
                     runOnUiThread {
                         isExchangingCode = false
                         binding.progressBar.visibility = View.GONE
-                        Toast.makeText(this, "Exchange code expired or invalid", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Authentication error: $errMsg", Toast.LENGTH_LONG).show()
                         binding.webView.loadUrl(webUrl)
                     }
                 }
@@ -155,9 +179,11 @@ class MainActivity : BaseActivity() {
                 runOnUiThread {
                     isExchangingCode = false
                     binding.progressBar.visibility = View.GONE
-                    Toast.makeText(this, "Network error during authentication", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Connection error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                     binding.webView.loadUrl(webUrl)
                 }
+            } finally {
+                conn?.disconnect()
             }
         }.start()
     }
@@ -170,21 +196,17 @@ class MainActivity : BaseActivity() {
                 try {
                     var token = '$customToken';
 
-                    // 1. Dispatch custom event for React/Next/Vite web app listener
                     window.dispatchEvent(new CustomEvent('icc_native_custom_token', {
                         detail: { customToken: token }
                     }));
 
-                    // 2. Call custom website bootstrap function if defined on window
                     if (window.ICC_AUTH_BOOTSTRAP && typeof window.ICC_AUTH_BOOTSTRAP === 'function') {
                         window.ICC_AUTH_BOOTSTRAP(token);
                         return;
                     }
 
-                    // 3. PostMessage fallback
                     window.postMessage({ type: 'ICC_NATIVE_CUSTOM_TOKEN', customToken: token }, '*');
 
-                    // 4. Try window.firebase.auth() compat SDK if present
                     function executeSignIn() {
                         if (window.firebase && window.firebase.auth) {
                             var auth = window.firebase.auth();
@@ -198,7 +220,7 @@ class MainActivity : BaseActivity() {
                                 });
                         } else {
                             setTimeout(function() {
-                                if (window.location.pathname === '/app-auth/callback') {
+                                if (window.location.pathname === '/app-auth/open' || window.location.pathname === '/app-auth/callback') {
                                     window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
                                 }
                             }, 500);
