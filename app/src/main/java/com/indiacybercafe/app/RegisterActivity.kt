@@ -17,6 +17,7 @@ import com.google.firebase.database.FirebaseDatabase
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityRegisterBinding
 import com.indiacybercafe.app.models.User
+import com.indiacybercafe.app.utils.UserDatabaseHelper
 import com.indiacybercafe.app.utils.UserSessionManager
 
 class RegisterActivity : BaseActivity() {
@@ -120,27 +121,44 @@ class RegisterActivity : BaseActivity() {
         }
 
         showProgress(true)
-        auth.createUserWithEmailAndPassword(email, password)
-            .addOnCompleteListener(this) { task ->
-                if (task.isSuccessful) {
-                    val firebaseUser = auth.currentUser
-                    val uid = firebaseUser?.uid ?: ""
-                    val photoUrl = firebaseUser?.photoUrl?.toString() ?: ""
-                    val user = User(
-                        uid = uid,
-                        fullName = fullName,
-                        email = email,
-                        mobileNumber = mobile,
-                        profileImage = photoUrl,
-                        createdAt = System.currentTimeMillis(),
-                        provider = "email"
-                    )
-                    saveUserToDatabase(user)
-                } else {
-                    showProgress(false)
-                    Toast.makeText(this, "Registration failed: ${task.exception?.message}", Toast.LENGTH_LONG).show()
-                }
+
+        UserDatabaseHelper.lookupUserByPhone(mobile) { existingUser ->
+            if (existingUser != null) {
+                showProgress(false)
+                Toast.makeText(this, "An account is already linked to this mobile number. Please Log in.", Toast.LENGTH_LONG).show()
+                return@lookupUserByPhone
             }
+
+            auth.createUserWithEmailAndPassword(email, password)
+                .addOnCompleteListener(this) { task ->
+                    if (task.isSuccessful) {
+                        val firebaseUser = auth.currentUser
+                        val uid = firebaseUser?.uid ?: ""
+                        val photoUrl = firebaseUser?.photoUrl?.toString() ?: ""
+                        val user = User(
+                            uid = uid,
+                            fullName = fullName,
+                            name = fullName,
+                            email = email,
+                            mobileNumber = mobile,
+                            phone = mobile,
+                            profileImage = photoUrl,
+                            avatar = photoUrl,
+                            role = "user",
+                            provider = "email",
+                            authProvider = "email",
+                            phoneVerified = true,
+                            profileCompleted = true,
+                            createdAt = System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        saveUserToDatabase(user)
+                    } else {
+                        showProgress(false)
+                        Toast.makeText(this, "Registration failed: ${task.exception?.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+        }
     }
 
     private fun firebaseAuthWithGoogle(idToken: String) {
@@ -151,20 +169,19 @@ class RegisterActivity : BaseActivity() {
                     val firebaseUser = auth.currentUser
                     val uid = firebaseUser?.uid ?: ""
                     val userRef = database.getReference("users").child(uid)
-                    
+
                     userRef.get().addOnSuccessListener { snapshot ->
                         if (snapshot.exists()) {
-                            val user = snapshot.getValue(User::class.java)
-                            if (user != null) {
-                                val photoUrl = firebaseUser?.photoUrl?.toString() ?: ""
-                                if (user.profileImage.isEmpty() && photoUrl.isNotEmpty()) {
-                                    user.profileImage = photoUrl
-                                    userRef.child("profileImage").setValue(photoUrl)
-                                }
+                            val user = UserDatabaseHelper.parseUser(snapshot)
+                            val photoUrl = firebaseUser?.photoUrl?.toString() ?: ""
+                            if (user.profileImage.isEmpty() && photoUrl.isNotEmpty()) {
+                                user.profileImage = photoUrl
+                                user.avatar = photoUrl
+                            }
+                            UserDatabaseHelper.saveOrUpdateUser(user) {
+                                showProgress(false)
                                 sessionManager.saveUserSession(user)
                                 navigateToMain()
-                            } else {
-                                createGoogleUserInDb(uid, firebaseUser)
                             }
                         } else {
                             createGoogleUserInDb(uid, firebaseUser)
@@ -180,30 +197,34 @@ class RegisterActivity : BaseActivity() {
     }
 
     private fun createGoogleUserInDb(uid: String, firebaseUser: com.google.firebase.auth.FirebaseUser?) {
+        val displayName = firebaseUser?.displayName ?: ""
         val user = User(
             uid = uid,
-            fullName = firebaseUser?.displayName ?: "",
+            fullName = displayName,
+            name = displayName,
             email = firebaseUser?.email ?: "",
             mobileNumber = firebaseUser?.phoneNumber ?: "",
+            phone = firebaseUser?.phoneNumber ?: "",
             profileImage = firebaseUser?.photoUrl?.toString() ?: "",
+            avatar = firebaseUser?.photoUrl?.toString() ?: "",
+            role = "user",
+            provider = "google",
+            authProvider = "google",
+            phoneVerified = false,
+            profileCompleted = true,
             createdAt = System.currentTimeMillis(),
-            provider = "google"
+            updatedAt = System.currentTimeMillis()
         )
         saveUserToDatabase(user)
     }
 
     private fun saveUserToDatabase(user: User) {
-        database.getReference("users").child(user.uid).setValue(user)
-            .addOnCompleteListener { task ->
-                showProgress(false)
-                if (task.isSuccessful) {
-                    sessionManager.saveUserSession(user)
-                    Toast.makeText(this, "Account created successfully!", Toast.LENGTH_SHORT).show()
-                    navigateToMain()
-                } else {
-                    Toast.makeText(this, "Database error: ${task.exception?.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
+        UserDatabaseHelper.saveOrUpdateUser(user) { success ->
+            showProgress(false)
+            sessionManager.saveUserSession(user)
+            Toast.makeText(this, "Account created successfully!", Toast.LENGTH_SHORT).show()
+            navigateToMain()
+        }
     }
 
     private fun navigateToMain() {

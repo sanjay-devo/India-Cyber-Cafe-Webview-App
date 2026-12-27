@@ -13,13 +13,11 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.database.DataSnapshot
-import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
-import com.google.firebase.database.ValueEventListener
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityLoginBinding
 import com.indiacybercafe.app.models.User
+import com.indiacybercafe.app.utils.UserDatabaseHelper
 import com.indiacybercafe.app.utils.UserSessionManager
 
 class LoginActivity : BaseActivity() {
@@ -118,7 +116,6 @@ class LoginActivity : BaseActivity() {
 
         showProgress(true)
 
-        // Check if input is a 10-digit mobile number
         if (input.matches(Regex("^[0-9]{10}$"))) {
             findEmailByMobileAndLogin(input, password)
         } else {
@@ -127,37 +124,14 @@ class LoginActivity : BaseActivity() {
     }
 
     private fun findEmailByMobileAndLogin(mobile: String, pass: String) {
-        database.getReference("users")
-            .orderByChild("mobileNumber")
-            .equalTo(mobile)
-            .addListenerForSingleValueEvent(object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    if (snapshot.exists()) {
-                        var emailFound: String? = null
-                        for (child in snapshot.children) {
-                            val user = child.getValue(User::class.java)
-                            if (user != null && user.email.isNotEmpty()) {
-                                emailFound = user.email
-                                break
-                            }
-                        }
-                        if (emailFound != null) {
-                            loginWithEmail(emailFound, pass)
-                        } else {
-                            showProgress(false)
-                            Toast.makeText(this@LoginActivity, "No account linked to this mobile number", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        showProgress(false)
-                        Toast.makeText(this@LoginActivity, "Mobile number not registered", Toast.LENGTH_SHORT).show()
-                    }
-                }
-
-                override fun onCancelled(error: DatabaseError) {
-                    showProgress(false)
-                    Toast.makeText(this@LoginActivity, "Database error: ${error.message}", Toast.LENGTH_SHORT).show()
-                }
-            })
+        UserDatabaseHelper.lookupUserByPhone(mobile) { user ->
+            if (user != null && user.email.isNotEmpty()) {
+                loginWithEmail(user.email, pass)
+            } else {
+                showProgress(false)
+                Toast.makeText(this, "Mobile number not linked to any account", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun loginWithEmail(email: String, pass: String) {
@@ -191,45 +165,47 @@ class LoginActivity : BaseActivity() {
     private fun fetchUserDataAndFinish(uid: String, firebaseUser: com.google.firebase.auth.FirebaseUser? = null) {
         val currentUser = firebaseUser ?: auth.currentUser
         val userRef = database.getReference("users").child(uid)
+
         userRef.get().addOnSuccessListener { snapshot ->
-            showProgress(false)
-            if (snapshot.exists()) {
-                val user = snapshot.getValue(User::class.java)
-                if (user != null) {
-                    val photoUrl = currentUser?.photoUrl?.toString() ?: ""
-                    if (user.profileImage.isEmpty() && photoUrl.isNotEmpty()) {
-                        user.profileImage = photoUrl
-                        userRef.child("profileImage").setValue(photoUrl)
-                    }
-                    sessionManager.saveUserSession(user)
-                    Toast.makeText(this, "Logged in successfully!", Toast.LENGTH_SHORT).show()
-                    navigateToMain()
-                } else {
-                    createDefaultUser(uid, currentUser)
-                }
+            val user = if (snapshot.exists()) {
+                UserDatabaseHelper.parseUser(snapshot)
             } else {
-                createDefaultUser(uid, currentUser)
+                User(
+                    uid = uid,
+                    fullName = currentUser?.displayName ?: "User",
+                    name = currentUser?.displayName ?: "User",
+                    email = currentUser?.email ?: "",
+                    mobileNumber = currentUser?.phoneNumber ?: "",
+                    phone = currentUser?.phoneNumber ?: "",
+                    profileImage = currentUser?.photoUrl?.toString() ?: "",
+                    avatar = currentUser?.photoUrl?.toString() ?: "",
+                    provider = if (currentUser?.providerData?.any { it.providerId == "google.com" } == true) "google" else "email",
+                    authProvider = if (currentUser?.providerData?.any { it.providerId == "google.com" } == true) "google" else "email"
+                )
+            }
+
+            val photoUrl = currentUser?.photoUrl?.toString() ?: ""
+            if (user.profileImage.isEmpty() && photoUrl.isNotEmpty()) {
+                user.profileImage = photoUrl
+                user.avatar = photoUrl
+            }
+
+            UserDatabaseHelper.saveOrUpdateUser(user) {
+                showProgress(false)
+                sessionManager.saveUserSession(user)
+                Toast.makeText(this, "Logged in successfully!", Toast.LENGTH_SHORT).show()
+                navigateToMain()
             }
         }.addOnFailureListener {
             showProgress(false)
-            createDefaultUser(uid, currentUser)
+            val fallbackUser = User(
+                uid = uid,
+                fullName = currentUser?.displayName ?: "User",
+                email = currentUser?.email ?: ""
+            )
+            sessionManager.saveUserSession(fallbackUser)
+            navigateToMain()
         }
-    }
-
-    private fun createDefaultUser(uid: String, firebaseUser: com.google.firebase.auth.FirebaseUser?) {
-        val currentUser = firebaseUser ?: auth.currentUser
-        val user = User(
-            uid = uid,
-            fullName = currentUser?.displayName ?: "User",
-            email = currentUser?.email ?: "",
-            mobileNumber = currentUser?.phoneNumber ?: "",
-            profileImage = currentUser?.photoUrl?.toString() ?: "",
-            createdAt = System.currentTimeMillis(),
-            provider = if (currentUser?.providerData?.any { it.providerId == "google.com" } == true) "google" else "email"
-        )
-        database.getReference("users").child(uid).setValue(user)
-        sessionManager.saveUserSession(user)
-        navigateToMain()
     }
 
     private fun navigateToMain() {
