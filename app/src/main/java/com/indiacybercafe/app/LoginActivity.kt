@@ -87,8 +87,10 @@ class LoginActivity : BaseActivity() {
 
         binding.btnGoogleSignIn.setOnClickListener {
             showProgress(true)
-            val intent = googleSignInClient.signInIntent
-            googleSignInLauncher.launch(intent)
+            googleSignInClient.signOut().addOnCompleteListener {
+                val intent = googleSignInClient.signInIntent
+                googleSignInLauncher.launch(intent)
+            }
         }
 
         binding.tvForgotPassword.setOnClickListener {
@@ -163,7 +165,7 @@ class LoginActivity : BaseActivity() {
             .addOnCompleteListener(this) { task ->
                 if (task.isSuccessful) {
                     val uid = auth.currentUser?.uid ?: ""
-                    fetchUserDataAndFinish(uid)
+                    fetchUserDataAndFinish(uid, auth.currentUser)
                 } else {
                     showProgress(false)
                     Toast.makeText(this, "Login failed: ${task.exception?.message}", Toast.LENGTH_LONG).show()
@@ -187,36 +189,43 @@ class LoginActivity : BaseActivity() {
     }
 
     private fun fetchUserDataAndFinish(uid: String, firebaseUser: com.google.firebase.auth.FirebaseUser? = null) {
+        val currentUser = firebaseUser ?: auth.currentUser
         val userRef = database.getReference("users").child(uid)
         userRef.get().addOnSuccessListener { snapshot ->
             showProgress(false)
             if (snapshot.exists()) {
                 val user = snapshot.getValue(User::class.java)
                 if (user != null) {
+                    val photoUrl = currentUser?.photoUrl?.toString() ?: ""
+                    if (user.profileImage.isEmpty() && photoUrl.isNotEmpty()) {
+                        user.profileImage = photoUrl
+                        userRef.child("profileImage").setValue(photoUrl)
+                    }
                     sessionManager.saveUserSession(user)
                     Toast.makeText(this, "Logged in successfully!", Toast.LENGTH_SHORT).show()
                     navigateToMain()
                 } else {
-                    createDefaultUser(uid, firebaseUser)
+                    createDefaultUser(uid, currentUser)
                 }
             } else {
-                createDefaultUser(uid, firebaseUser)
+                createDefaultUser(uid, currentUser)
             }
         }.addOnFailureListener {
             showProgress(false)
-            createDefaultUser(uid, firebaseUser)
+            createDefaultUser(uid, currentUser)
         }
     }
 
     private fun createDefaultUser(uid: String, firebaseUser: com.google.firebase.auth.FirebaseUser?) {
+        val currentUser = firebaseUser ?: auth.currentUser
         val user = User(
             uid = uid,
-            fullName = firebaseUser?.displayName ?: "User",
-            email = firebaseUser?.email ?: "",
-            mobileNumber = firebaseUser?.phoneNumber ?: "",
-            profileImage = firebaseUser?.photoUrl?.toString() ?: "",
+            fullName = currentUser?.displayName ?: "User",
+            email = currentUser?.email ?: "",
+            mobileNumber = currentUser?.phoneNumber ?: "",
+            profileImage = currentUser?.photoUrl?.toString() ?: "",
             createdAt = System.currentTimeMillis(),
-            provider = if (firebaseUser != null) "google" else "email"
+            provider = if (currentUser?.providerData?.any { it.providerId == "google.com" } == true) "google" else "email"
         )
         database.getReference("users").child(uid).setValue(user)
         sessionManager.saveUserSession(user)

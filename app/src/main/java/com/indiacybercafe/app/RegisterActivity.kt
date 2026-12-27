@@ -84,8 +84,10 @@ class RegisterActivity : BaseActivity() {
 
         binding.btnGoogleSignIn.setOnClickListener {
             showProgress(true)
-            val intent = googleSignInClient.signInIntent
-            googleSignInLauncher.launch(intent)
+            googleSignInClient.signOut().addOnCompleteListener {
+                val intent = googleSignInClient.signInIntent
+                googleSignInLauncher.launch(intent)
+            }
         }
 
         binding.tvGoToLogin.setOnClickListener {
@@ -121,13 +123,15 @@ class RegisterActivity : BaseActivity() {
         auth.createUserWithEmailAndPassword(email, password)
             .addOnCompleteListener(this) { task ->
                 if (task.isSuccessful) {
-                    val uid = auth.currentUser?.uid ?: ""
+                    val firebaseUser = auth.currentUser
+                    val uid = firebaseUser?.uid ?: ""
+                    val photoUrl = firebaseUser?.photoUrl?.toString() ?: ""
                     val user = User(
                         uid = uid,
                         fullName = fullName,
                         email = email,
                         mobileNumber = mobile,
-                        profileImage = "",
+                        profileImage = photoUrl,
                         createdAt = System.currentTimeMillis(),
                         provider = "email"
                     )
@@ -152,6 +156,11 @@ class RegisterActivity : BaseActivity() {
                         if (snapshot.exists()) {
                             val user = snapshot.getValue(User::class.java)
                             if (user != null) {
+                                val photoUrl = firebaseUser?.photoUrl?.toString() ?: ""
+                                if (user.profileImage.isEmpty() && photoUrl.isNotEmpty()) {
+                                    user.profileImage = photoUrl
+                                    userRef.child("profileImage").setValue(photoUrl)
+                                }
                                 sessionManager.saveUserSession(user)
                                 navigateToMain()
                             } else {
