@@ -1,11 +1,13 @@
 package com.indiacybercafe.app
 
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -26,13 +28,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityMainBinding
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Collections
-import java.util.HashSet
 
 class MainActivity : BaseActivity() {
 
@@ -41,9 +36,29 @@ class MainActivity : BaseActivity() {
 
     private val webUrl = "https://b.indiacybercafe.com/?app_mode=1"
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
-    private var isExchangingCode = false
-    private val processedCodes = Collections.synchronizedSet(HashSet<String>())
-    private var pendingCustomToken: String? = null
+
+    private var lastHandledCode: String? = null
+    private var isAuthInProgress = false
+    private val timeoutHandler = Handler(Looper.getMainLooper())
+    private var timeoutRunnable: Runnable? = null
+
+    private val codeRegex = Regex("^[A-Za-z0-9_-]{43}$")
+
+    private val authBridge by lazy {
+        AuthBridge(
+            onResultCallback = { jsonResult ->
+                runOnUiThread {
+                    handleAuthResultJson(jsonResult)
+                }
+            },
+            onOpenGoogleLoginCallback = { url ->
+                runOnUiThread {
+                    val googleUrl = if (url.isNotEmpty()) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
+                    launchChromeCustomTab(googleUrl)
+                }
+            }
+        )
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -102,214 +117,100 @@ class MainActivity : BaseActivity() {
             (path.startsWith("/app-auth/open") || path.startsWith("/app-auth/callback"))
         ) {
             val code = data.getQueryParameter("code")
-            if (!code.isNullOrEmpty()) {
-                if (processedCodes.contains(code)) {
-                    return true
-                }
-                processedCodes.add(code)
-                intent.data = null
+            if (code.isNullOrEmpty() || !codeRegex.matches(code)) {
+                Log.d("appAuthBridge", "Ignored intent: Code is null or does not match 43-char regex format")
+                return false
+            }
 
-                redeemExchangeCode(code)
-                return true
-            } else {
-                showAuthFailure("Missing exchange code in callback URL.")
+            if (code == lastHandledCode) {
+                Log.d("appAuthBridge", "Duplicate code ignored")
                 return true
             }
+
+            lastHandledCode = code
+            authBridge.pendingCode = code
+            intent.data = null
+
+            Log.d("appAuthBridge", "Code received, waiting for authentication")
+            startAuthLoadingAndTimeout()
+
+            // Deliver code to WebView if page is already loaded
+            binding.webView.evaluateJavascript("window.ICCAppAuth && window.ICCAppAuth.redeemCode('$code')", null)
+            Log.d("appAuthBridge", "Injected redeemCode to WebView")
+
+            if (binding.webView.url.isNullOrEmpty()) {
+                binding.webView.loadUrl(webUrl)
+            }
+
+            return true
         }
         return false
     }
 
-    private fun redeemExchangeCode(code: String) {
-        if (code.isBlank()) {
-            showAuthFailure("Invalid authentication callback code.")
-            return
-        }
+    private fun startAuthLoadingAndTimeout() {
+        isAuthInProgress = true
+        binding.layoutAuthLoading.visibility = View.VISIBLE
+        binding.tvAuthStatus.text = "Completing Google Sign-In...\nPlease wait"
+        binding.layoutWebError.visibility = View.GONE
 
-        isExchangingCode = true
-        runOnUiThread {
-            binding.layoutAuthLoading.visibility = View.VISIBLE
-            binding.tvAuthStatus.text = "Exchanging authentication code...\nPlease wait"
-            binding.layoutWebError.visibility = View.GONE
-        }
-
-        Thread {
-            var conn: HttpURLConnection? = null
-            try {
-                // Primary code redemption endpoint
-                var endpointUrl = "https://b.indiacybercafe.com/api/auth/redeem-exchange-code"
-                conn = URL(endpointUrl).openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                conn.setRequestProperty("Accept", "application/json")
-                conn.doOutput = true
-                conn.connectTimeout = 15000
-                conn.readTimeout = 15000
-
-                val jsonBody = JSONObject().apply {
-                    put("code", code)
-                }
-
-                OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
-                    writer.write(jsonBody.toString())
-                    writer.flush()
-                }
-
-                var statusCode = conn.responseCode
-
-                // Fallback to /api/auth/mobile-session-exchange if 404/405
-                if (statusCode == 404 || statusCode == 405) {
-                    conn.disconnect()
-                    endpointUrl = "https://b.indiacybercafe.com/api/auth/mobile-session-exchange"
-                    conn = URL(endpointUrl).openConnection() as HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    conn.setRequestProperty("Accept", "application/json")
-                    conn.doOutput = true
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 15000
-
-                    val fallbackBody = JSONObject().apply {
-                        put("code", code)
-                        put("action", "redeem")
-                    }
-
-                    OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
-                        writer.write(fallbackBody.toString())
-                        writer.flush()
-                    }
-                    statusCode = conn.responseCode
-                }
-
-                val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-                val responseText = if (stream != null) {
-                    BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
-                } else ""
-
-                val resJson = if (responseText.isNotEmpty()) {
-                    try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
-                } else JSONObject()
-
-                if (statusCode in 200..299) {
-                    val customToken = resJson.optString("customToken", resJson.optString("token", ""))
-                    if (customToken.isNotEmpty()) {
-                        runOnUiThread {
-                            binding.tvAuthStatus.text = "Authenticating with Firebase..."
-                        }
-                        authenticateFirebaseNative(customToken)
-                    } else {
-                        val errMsg = resJson.optString("error", "No custom token returned by server")
-                        runOnUiThread {
-                            showAuthFailure("Exchange error: $errMsg")
-                        }
-                    }
-                } else {
-                    val errMsg = resJson.optString("error", resJson.optString("message", "HTTP $statusCode error"))
-                    runOnUiThread {
-                        showAuthFailure("Exchange error: $errMsg")
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    showAuthFailure("Connection error: ${e.localizedMessage}")
-                }
-            } finally {
-                conn?.disconnect()
+        timeoutRunnable?.let { timeoutHandler.removeCallbacks(it) }
+        timeoutRunnable = Runnable {
+            if (isAuthInProgress) {
+                Log.d("appAuthBridge", "Authentication timeout after 20s")
+                showAuthFailure("Login link expired or timed out, please try again")
             }
-        }.start()
+        }
+        timeoutHandler.postDelayed(timeoutRunnable!!, 20000)
     }
 
-    private fun authenticateFirebaseNative(customToken: String) {
-        auth.signInWithCustomToken(customToken)
-            .addOnSuccessListener {
-                pendingCustomToken = customToken
-                runOnUiThread {
-                    binding.tvAuthStatus.text = "Loading authenticated profile..."
-                    binding.webView.loadUrl(webUrl)
+    private fun handleAuthResultJson(json: String) {
+        timeoutRunnable?.let { timeoutHandler.removeCallbacks(it) }
+
+        try {
+            val resObj = JSONObject(json)
+            val ok = resObj.optBoolean("ok", false)
+
+            if (ok) {
+                Log.d("appAuthBridge", "Redeemed successfully")
+                isAuthInProgress = false
+                binding.layoutAuthLoading.visibility = View.GONE
+                binding.layoutWebError.visibility = View.GONE
+                binding.webView.visibility = View.VISIBLE
+            } else {
+                val error = resObj.optString("error", "unknown_error")
+                Log.d("appAuthBridge", "Failed: $error")
+
+                val isExpiredOrInvalid = error == "invalid_code" || error == "expired_code" || error == "missing_code"
+                val displayMsg = if (isExpiredOrInvalid) {
+                    "Login link expired, please try again"
+                } else if (error == "network_error") {
+                    "Network error during authentication. Please check your connection and try again."
+                } else {
+                    "Authentication failed: $error"
                 }
+
+                showAuthFailure(displayMsg)
             }
-            .addOnFailureListener { e ->
-                // Fallback to WebView session bootstrap even if native SDK fails locally
-                pendingCustomToken = customToken
-                runOnUiThread {
-                    binding.tvAuthStatus.text = "Loading website profile..."
-                    binding.webView.loadUrl(webUrl)
-                }
-            }
+        } catch (e: Exception) {
+            Log.d("appAuthBridge", "Failed: json parse error ${e.localizedMessage}")
+            showAuthFailure("Authentication failed: Unable to parse result")
+        }
     }
 
     private fun showAuthFailure(message: String) {
-        isExchangingCode = false
+        isAuthInProgress = false
+        timeoutRunnable?.let { timeoutHandler.removeCallbacks(it) }
         binding.layoutAuthLoading.visibility = View.GONE
         binding.layoutWebError.visibility = View.VISIBLE
-        binding.tvWebErrorMsg.text = "Authentication failed: $message"
+        binding.tvWebErrorMsg.text = message
         binding.webView.visibility = View.GONE
-    }
 
-    private fun signInWebViewWithCustomToken(customToken: String) {
-        runOnUiThread {
-            binding.layoutAuthLoading.visibility = View.VISIBLE
-            binding.tvAuthStatus.text = "Signing into website profile...\nPlease wait"
+        binding.btnRetryWeb.text = "Try Google Login Again"
+        binding.btnRetryWeb.setOnClickListener {
+            binding.layoutWebError.visibility = View.GONE
+            binding.webView.visibility = View.VISIBLE
+            launchChromeCustomTab("https://b.indiacybercafe.com/auth/google-start?app_mode=1")
         }
-
-        val script = """
-            (function() {
-                try {
-                    var token = '$customToken';
-                    var attempts = 0;
-                    var maxAttempts = 40;
-
-                    function doSignIn() {
-                        attempts++;
-
-                        if (window.ICC_AUTH_BOOTSTRAP && typeof window.ICC_AUTH_BOOTSTRAP === 'function') {
-                            window.ICC_AUTH_BOOTSTRAP(token);
-                            return;
-                        }
-
-                        window.dispatchEvent(new CustomEvent('icc_native_custom_token', {
-                            detail: { customToken: token }
-                        }));
-
-                        window.postMessage({ type: 'ICC_NATIVE_CUSTOM_TOKEN', customToken: token }, '*');
-
-                        if (window.firebase && window.firebase.auth) {
-                            var auth = window.firebase.auth();
-                            auth.signInWithCustomToken(token)
-                                .then(function(userCredential) {
-                                    if (window.IccNativeApp && window.IccNativeApp.onAuthSuccess) {
-                                        window.IccNativeApp.onAuthSuccess();
-                                    } else {
-                                        window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
-                                    }
-                                })
-                                .catch(function(err) {
-                                    console.error('Custom token error:', err);
-                                    if (window.IccNativeApp && window.IccNativeApp.onAuthError) {
-                                        window.IccNativeApp.onAuthError(err.message || 'Custom token authentication failed');
-                                    }
-                                });
-                            return;
-                        }
-
-                        if (attempts < maxAttempts) {
-                            setTimeout(doSignIn, 250);
-                        } else {
-                            if (window.IccNativeApp && window.IccNativeApp.onAuthError) {
-                                window.IccNativeApp.onAuthError('Website Firebase SDK initialization timed out');
-                            }
-                        }
-                    }
-
-                    doSignIn();
-                } catch(e) {
-                    if (window.IccNativeApp && window.IccNativeApp.onAuthError) {
-                        window.IccNativeApp.onAuthError(e.message || 'Authentication script exception');
-                    }
-                }
-            })();
-        """.trimIndent()
-
-        binding.webView.evaluateJavascript(script, null)
     }
 
     private fun setupWebView() {
@@ -328,12 +229,14 @@ class MainActivity : BaseActivity() {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
 
-        binding.webView.addJavascriptInterface(IccNativeWebAppBridge(this), "IccNativeApp")
+        // Add Javascript Interfaces for Website Handoff
+        binding.webView.addJavascriptInterface(authBridge, "AndroidAuthBridge")
+        binding.webView.addJavascriptInterface(authBridge, "IccNativeApp")
 
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (!isExchangingCode) {
+                if (!isAuthInProgress) {
                     binding.progressBar.visibility = View.VISIBLE
                     binding.layoutWebError.visibility = View.GONE
                 }
@@ -342,12 +245,6 @@ class MainActivity : BaseActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 binding.progressBar.visibility = View.GONE
-
-                val token = pendingCustomToken
-                if (!token.isNullOrEmpty()) {
-                    pendingCustomToken = null
-                    signInWebViewWithCustomToken(token)
-                }
             }
 
             override fun onReceivedError(
@@ -370,9 +267,26 @@ class MainActivity : BaseActivity() {
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
 
+                // If website loads /auth/google-start or accounts.google.com, open in Chrome Custom Tabs
                 if (isGoogleAuthUrl(url)) {
                     val targetUrl = if (url.contains("app_mode=")) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
                     launchChromeCustomTab(targetUrl)
+                    return true
+                }
+
+                // If WebView is directed to /app-auth/open or /app-auth/callback, intercept and run App Link handler
+                if (url.contains("/app-auth/open") || url.contains("/app-auth/callback")) {
+                    val uri = Uri.parse(url)
+                    val code = uri.getQueryParameter("code")
+                    if (!code.isNullOrEmpty() && codeRegex.matches(code)) {
+                        if (code != lastHandledCode) {
+                            lastHandledCode = code
+                            authBridge.pendingCode = code
+                            Log.d("appAuthBridge", "Code received via shouldOverrideUrlLoading")
+                            startAuthLoadingAndTimeout()
+                            binding.webView.evaluateJavascript("window.ICCAppAuth && window.ICCAppAuth.redeemCode('$code')", null)
+                        }
+                    }
                     return true
                 }
 
@@ -390,7 +304,7 @@ class MainActivity : BaseActivity() {
 
         binding.webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (!isExchangingCode) {
+                if (!isAuthInProgress) {
                     if (newProgress < 100) {
                         binding.progressBar.visibility = View.VISIBLE
                     } else {
@@ -493,47 +407,41 @@ class MainActivity : BaseActivity() {
         binding.webView.loadUrl("https://b.indiacybercafe.com/login?app_mode=1")
     }
 
-    inner class IccNativeWebAppBridge(private val context: Context) {
-        @JavascriptInterface
-        fun isNativeApp(): Boolean = true
-
-        @JavascriptInterface
-        fun openGoogleLogin(url: String) {
-            runOnUiThread {
-                val googleUrl = if (url.isNotEmpty()) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
-                launchChromeCustomTab(googleUrl)
-            }
-        }
-
-        @JavascriptInterface
-        fun onAuthSuccess() {
-            runOnUiThread {
-                isExchangingCode = false
-                binding.layoutAuthLoading.visibility = View.GONE
-                binding.layoutWebError.visibility = View.GONE
-                binding.webView.visibility = View.VISIBLE
-            }
-        }
-
-        @JavascriptInterface
-        fun onAuthError(error: String) {
-            runOnUiThread {
-                showAuthFailure(error)
-            }
-        }
-
-        @JavascriptInterface
-        fun logout() {
-            runOnUiThread {
-                performLogout()
-            }
-        }
-    }
-
     override fun onDestroy() {
+        timeoutRunnable?.let { timeoutHandler.removeCallbacks(it) }
         if (::binding.isInitialized) {
             binding.webView.destroy()
         }
         super.onDestroy()
+    }
+}
+
+class AuthBridge(
+    private val onResultCallback: (String) -> Unit,
+    private val onOpenGoogleLoginCallback: (String) -> Unit
+) {
+    @Volatile
+    var pendingCode: String? = null
+
+    @JavascriptInterface
+    fun getPendingAuthCode(): String? {
+        val c = pendingCode
+        pendingCode = null
+        Log.d("appAuthBridge", "Website fetched pendingAuthCode: ${if (c != null) "code found" else "null"}")
+        return c
+    }
+
+    @JavascriptInterface
+    fun getPendingCustomToken(): String? = null
+
+    @JavascriptInterface
+    fun openGoogleLogin(url: String) {
+        onOpenGoogleLoginCallback(url)
+    }
+
+    @JavascriptInterface
+    fun onAuthResult(json: String) {
+        Log.d("appAuthBridge", "onAuthResult received: $json")
+        onResultCallback(json)
     }
 }
