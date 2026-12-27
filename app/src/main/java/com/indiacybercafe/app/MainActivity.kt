@@ -436,14 +436,30 @@ class MainActivity : BaseActivity() {
                 fileUploadCallback?.onReceiveValue(null)
                 fileUploadCallback = filePathCallback
 
-                val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "*/*"
+                val acceptTypes = fileChooserParams?.acceptTypes
+                val mode = fileChooserParams?.mode ?: FileChooserParams.MODE_OPEN
+                val allowMultiple = (mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+
+                    if (!acceptTypes.isNullOrEmpty() && acceptTypes[0].isNotBlank()) {
+                        val mimeType = acceptTypes[0]
+                        type = mimeType
+                        if (acceptTypes.size > 1) {
+                            putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes)
+                        }
+                    } else {
+                        type = "*/*"
+                    }
                 }
 
                 try {
-                    fileChooserLauncher.launch(intent)
+                    val chooserIntent = Intent.createChooser(intent, "Select File")
+                    fileChooserLauncher.launch(chooserIntent)
                 } catch (e: Exception) {
+                    fileUploadCallback?.onReceiveValue(null)
                     fileUploadCallback = null
                     return false
                 }
