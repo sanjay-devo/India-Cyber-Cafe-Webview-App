@@ -166,10 +166,27 @@ class MainActivity : BaseActivity() {
         val script = """
             (function() {
                 try {
+                    var token = '$customToken';
+
+                    // 1. Dispatch custom event for React/Next/Vite web app listener
+                    window.dispatchEvent(new CustomEvent('icc_native_custom_token', {
+                        detail: { customToken: token }
+                    }));
+
+                    // 2. Call custom website bootstrap function if defined on window
+                    if (window.ICC_AUTH_BOOTSTRAP && typeof window.ICC_AUTH_BOOTSTRAP === 'function') {
+                        window.ICC_AUTH_BOOTSTRAP(token);
+                        return;
+                    }
+
+                    // 3. PostMessage fallback
+                    window.postMessage({ type: 'ICC_NATIVE_CUSTOM_TOKEN', customToken: token }, '*');
+
+                    // 4. Try window.firebase.auth() compat SDK if present
                     function executeSignIn() {
                         if (window.firebase && window.firebase.auth) {
                             var auth = window.firebase.auth();
-                            auth.signInWithCustomToken('$customToken')
+                            auth.signInWithCustomToken(token)
                                 .then(function() {
                                     window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
                                 })
@@ -178,7 +195,11 @@ class MainActivity : BaseActivity() {
                                     window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
                                 });
                         } else {
-                            setTimeout(executeSignIn, 200);
+                            setTimeout(function() {
+                                if (window.location.pathname === '/app-auth/callback') {
+                                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                                }
+                            }, 500);
                         }
                     }
                     executeSignIn();
