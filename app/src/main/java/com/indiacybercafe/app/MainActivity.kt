@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -13,8 +12,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityMainBinding
-import com.indiacybercafe.app.models.User
 import com.indiacybercafe.app.utils.UserSessionManager
+
+import com.indiacybercafe.app.dialogs.OffcanvasMenuDialog
 
 class MainActivity : BaseActivity() {
 
@@ -89,22 +89,7 @@ class MainActivity : BaseActivity() {
     }
 
     private fun showUserProfileDialog() {
-        val user = sessionManager.getUser() ?: run {
-            val fbUser = FirebaseAuth.getInstance().currentUser ?: return
-            User(
-                uid = fbUser.uid,
-                fullName = fbUser.displayName ?: "User",
-                email = fbUser.email ?: "",
-                mobileNumber = fbUser.phoneNumber ?: "",
-                profileImage = fbUser.photoUrl?.toString() ?: ""
-            )
-        }
-        val builder = AlertDialog.Builder(this)
-        builder.setTitle("Profile - ${user.fullName.ifEmpty { "User" }}")
-        val message = "Email: ${user.email.ifEmpty { "N/A" }}\nMobile: ${if (user.mobileNumber.isNotEmpty()) user.mobileNumber else "N/A"}"
-        builder.setMessage(message)
-        builder.setPositiveButton("OK", null)
-        builder.setNegativeButton("Log out") { _, _ ->
+        val dialog = OffcanvasMenuDialog(this, sessionManager) {
             sessionManager.logout()
             FirebaseAuth.getInstance().signOut()
             val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
@@ -112,6 +97,6 @@ class MainActivity : BaseActivity() {
             Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show()
             setupProfileHeader()
         }
-        builder.show()
+        dialog.show()
     }
 }
