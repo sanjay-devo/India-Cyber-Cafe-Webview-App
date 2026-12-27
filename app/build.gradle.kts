@@ -49,6 +49,9 @@ dependencies {
     implementation("com.google.firebase:firebase-database")
     implementation("com.google.android.gms:play-services-auth:21.3.0")
 
+    // AndroidX Browser / Chrome Custom Tabs
+    implementation("androidx.browser:browser:1.8.0")
+
     // Glide for image caching
     implementation("com.github.bumptech.glide:glide:4.16.0")
 

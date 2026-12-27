@@ -19,23 +19,24 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.firebase.auth.FirebaseAuth
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityMainBinding
-import com.indiacybercafe.app.utils.UserSessionManager
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : BaseActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private lateinit var sessionManager: UserSessionManager
-    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
-
-    private val webUrl = "https://b.indiacybercafe.com/"
+    private val webUrl = "https://b.indiacybercafe.com/?app_mode=1"
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var isExchangingCode = false
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -63,42 +64,130 @@ class MainActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        sessionManager = UserSessionManager(this)
-        val currentUser = auth.currentUser
-
-        if (currentUser == null || !sessionManager.isLoggedIn()) {
-            startActivity(Intent(this, LoginActivity::class.java))
-            finish()
-            return
-        }
-
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.main) { v, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+            v.setPadding(systemBars.left, 0, systemBars.right, systemBars.bottom)
             insets
         }
 
         setupWebView()
         setupListeners()
-        fetchTokenAndLoadWeb()
+
+        if (!handleAuthCallbackIntent(intent)) {
+            binding.webView.loadUrl(webUrl)
+        }
     }
 
-    private fun fetchTokenAndLoadWeb() {
-        val currentUser = auth.currentUser ?: return
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthCallbackIntent(intent)
+    }
+
+    private fun handleAuthCallbackIntent(intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        if (data.host == "b.indiacybercafe.com" && data.path?.startsWith("/app-auth/callback") == true) {
+            val code = data.getQueryParameter("code")
+            if (!code.isNullOrEmpty() && !isExchangingCode) {
+                redeemExchangeCode(code)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun redeemExchangeCode(code: String) {
+        isExchangingCode = true
         binding.progressBar.visibility = View.VISIBLE
 
-        currentUser.getIdToken(false)
-            .addOnSuccessListener {
-                injectFirebaseSessionIntoWebView(binding.webView)
-                binding.webView.loadUrl(webUrl)
+        Thread {
+            try {
+                val url = URL("https://b.indiacybercafe.com/api/auth/redeem-exchange-code")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Accept", "application/json")
+                conn.doOutput = true
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+
+                val jsonBody = JSONObject().apply {
+                    put("code", code)
+                }
+
+                OutputStreamWriter(conn.outputStream).use { writer ->
+                    writer.write(jsonBody.toString())
+                    writer.flush()
+                }
+
+                if (conn.responseCode == 200) {
+                    val response = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val resJson = JSONObject(response)
+                    val customToken = resJson.optString("customToken", "")
+
+                    if (customToken.isNotEmpty()) {
+                        runOnUiThread {
+                            isExchangingCode = false
+                            signInWebViewWithCustomToken(customToken)
+                        }
+                    } else {
+                        runOnUiThread {
+                            isExchangingCode = false
+                            binding.progressBar.visibility = View.GONE
+                            Toast.makeText(this, "Session exchange failed", Toast.LENGTH_SHORT).show()
+                            binding.webView.loadUrl(webUrl)
+                        }
+                    }
+                } else {
+                    runOnUiThread {
+                        isExchangingCode = false
+                        binding.progressBar.visibility = View.GONE
+                        Toast.makeText(this, "Exchange code expired or invalid", Toast.LENGTH_SHORT).show()
+                        binding.webView.loadUrl(webUrl)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    isExchangingCode = false
+                    binding.progressBar.visibility = View.GONE
+                    Toast.makeText(this, "Network error during authentication", Toast.LENGTH_SHORT).show()
+                    binding.webView.loadUrl(webUrl)
+                }
             }
-            .addOnFailureListener {
-                injectFirebaseSessionIntoWebView(binding.webView)
-                binding.webView.loadUrl(webUrl)
-            }
+        }.start()
+    }
+
+    private fun signInWebViewWithCustomToken(customToken: String) {
+        binding.progressBar.visibility = View.VISIBLE
+
+        val script = """
+            (function() {
+                try {
+                    function executeSignIn() {
+                        if (window.firebase && window.firebase.auth) {
+                            var auth = window.firebase.auth();
+                            auth.signInWithCustomToken('$customToken')
+                                .then(function() {
+                                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                                })
+                                .catch(function(e) {
+                                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                                });
+                        } else {
+                            setTimeout(executeSignIn, 200);
+                        }
+                    }
+                    executeSignIn();
+                } catch(e) {
+                    window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
+                }
+            })();
+        """.trimIndent()
+
+        binding.webView.evaluateJavascript(script, null)
     }
 
     private fun setupWebView() {
@@ -124,13 +213,11 @@ class MainActivity : BaseActivity() {
                 super.onPageStarted(view, url, favicon)
                 binding.progressBar.visibility = View.VISIBLE
                 binding.layoutWebError.visibility = View.GONE
-                injectFirebaseSessionIntoWebView(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 binding.progressBar.visibility = View.GONE
-                injectFirebaseSessionIntoWebView(view)
             }
 
             override fun onReceivedError(
@@ -151,6 +238,13 @@ class MainActivity : BaseActivity() {
                 request: WebResourceRequest?
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
+
+                // Intercept Google Login to open in Chrome Custom Tabs
+                if (isGoogleAuthUrl(url)) {
+                    launchChromeCustomTab(url)
+                    return true
+                }
+
                 if (url.startsWith("tel:") || url.startsWith("mailto:") || url.startsWith("whatsapp:") || url.startsWith("intent:")) {
                     try {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -196,100 +290,21 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    private fun injectFirebaseSessionIntoWebView(view: WebView?) {
-        val currentUser = auth.currentUser
-        val savedUser = sessionManager.getUser()
+    private fun isGoogleAuthUrl(url: String): Boolean {
+        return url.contains("accounts.google.com") ||
+                url.contains("/api/auth/google-start") ||
+                url.contains("/auth/google") ||
+                url.contains("google.com/o/oauth2")
+    }
 
-        if (currentUser == null) {
-            val clearScript = """
-                (function() {
-                    try {
-                        var apiKey = "AIzaSyBLzTryjnt2ASz98Lhr0XM0vBPMer-Ti7Y";
-                        var storageKey = "firebase:authUser:" + apiKey + ":[DEFAULT]";
-                        localStorage.removeItem(storageKey);
-                        localStorage.removeItem("icc_user_session");
-                        localStorage.removeItem("user");
-                    } catch(e) {}
-                })();
-            """.trimIndent()
-            view?.evaluateJavascript(clearScript, null)
-            return
-        }
-
-        currentUser.getIdToken(false).addOnSuccessListener { tokenResult ->
-            val idToken = tokenResult.token ?: ""
-            val uid = currentUser.uid
-            val email = (currentUser.email ?: savedUser?.email ?: "").replace("\"", "\\\"")
-            val displayName = (currentUser.displayName ?: savedUser?.fullName ?: "User").replace("\"", "\\\"")
-            val photoUrl = (currentUser.photoUrl?.toString() ?: savedUser?.profileImage ?: "").replace("\"", "\\\"")
-            val phone = (currentUser.phoneNumber ?: savedUser?.mobileNumber ?: "").replace("\"", "\\\"")
-            val role = (savedUser?.role ?: "user").replace("\"", "\\\"")
-            val provider = (savedUser?.provider ?: "email").replace("\"", "\\\"")
-
-            val syncScript = """
-                (function() {
-                    try {
-                        var apiKey = "AIzaSyBLzTryjnt2ASz98Lhr0XM0vBPMer-Ti7Y";
-                        var storageKey = "firebase:authUser:" + apiKey + ":[DEFAULT]";
-
-                        var fbUserObj = {
-                            uid: "$uid",
-                            email: "$email",
-                            displayName: "$displayName",
-                            photoURL: "$photoUrl",
-                            phoneNumber: "$phone",
-                            emailVerified: ${currentUser.isEmailVerified},
-                            isAnonymous: false,
-                            providerData: [
-                                {
-                                    providerId: "$provider",
-                                    uid: "$email",
-                                    displayName: "$displayName",
-                                    email: "$email",
-                                    phoneNumber: "$phone",
-                                    photoURL: "$photoUrl"
-                                }
-                            ],
-                            stsTokenManager: {
-                                apiKey: apiKey,
-                                refreshToken: "$idToken",
-                                accessToken: "$idToken",
-                                expirationTime: ${System.currentTimeMillis() + 3600000L}
-                            },
-                            createdAt: "${currentUser.metadata?.creationTimestamp ?: System.currentTimeMillis()}",
-                            lastLoginAt: "${System.currentTimeMillis()}"
-                        };
-
-                        var userProfileObj = {
-                            uid: "$uid",
-                            name: "$displayName",
-                            fullName: "$displayName",
-                            email: "$email",
-                            phone: "$phone",
-                            mobileNumber: "$phone",
-                            avatar: "$photoUrl",
-                            profileImage: "$photoUrl",
-                            role: "$role",
-                            provider: "$provider",
-                            authProvider: "$provider",
-                            phoneVerified: true,
-                            profileCompleted: true
-                        };
-
-                        localStorage.setItem(storageKey, JSON.stringify(fbUserObj));
-                        localStorage.setItem("icc_user_session", JSON.stringify(userProfileObj));
-                        localStorage.setItem("user", JSON.stringify(userProfileObj));
-
-                        window.dispatchEvent(new CustomEvent('icc_native_auth', {
-                            detail: userProfileObj
-                        }));
-                    } catch(e) {
-                        console.error('Session sync error:', e);
-                    }
-                })();
-            """.trimIndent()
-
-            view?.evaluateJavascript(syncScript, null)
+    fun launchChromeCustomTab(url: String) {
+        try {
+            val builder = CustomTabsIntent.Builder()
+            val customTabsIntent = builder.build()
+            customTabsIntent.launchUrl(this, Uri.parse(url))
+        } catch (_: Exception) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            startActivity(intent)
         }
     }
 
@@ -297,7 +312,7 @@ class MainActivity : BaseActivity() {
         binding.btnRetryWeb.setOnClickListener {
             binding.layoutWebError.visibility = View.GONE
             binding.webView.visibility = View.VISIBLE
-            fetchTokenAndLoadWeb()
+            binding.webView.loadUrl(webUrl)
         }
 
         handleCustomBackPress {
@@ -310,11 +325,18 @@ class MainActivity : BaseActivity() {
     }
 
     fun performLogout() {
-        auth.signOut()
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
-        GoogleSignIn.getClient(this, gso).signOut()
-
-        sessionManager.logout()
+        val logoutScript = """
+            (function() {
+                try {
+                    if (window.firebase && window.firebase.auth) {
+                        window.firebase.auth().signOut();
+                    }
+                    localStorage.clear();
+                    sessionStorage.clear();
+                } catch(e) {}
+            })();
+        """.trimIndent()
+        binding.webView.evaluateJavascript(logoutScript, null)
 
         CookieManager.getInstance().removeAllCookies(null)
         WebStorage.getInstance().deleteAllData()
@@ -322,8 +344,7 @@ class MainActivity : BaseActivity() {
         binding.webView.clearHistory()
 
         Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show()
-        startActivity(Intent(this, LoginActivity::class.java))
-        finish()
+        binding.webView.loadUrl("https://b.indiacybercafe.com/login?app_mode=1")
     }
 
     inner class IccNativeWebAppBridge(private val context: Context) {
@@ -331,7 +352,11 @@ class MainActivity : BaseActivity() {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getUid(): String = auth.currentUser?.uid ?: ""
+        fun openGoogleLogin(url: String) {
+            runOnUiThread {
+                launchChromeCustomTab(url)
+            }
+        }
 
         @JavascriptInterface
         fun logout() {
