@@ -4,7 +4,40 @@
     <string name="retry">Retry</string>
     <string name="continue_to_icc">Continue to ICC</string>
     <string name="enter">Enter</string>
-    <string name="coming_soon">Coming Soon</string>
-    <string name="available_on_website">But we are available on our website</string>
-    <string name="continue_text">Continue</string>
+    <string name="search_hint">Search services or subservices</string>
+    <string name="profile">Profile</string>
+
+    <!-- Auth Strings -->
+    <string name="create_account_title">Create account</string>
+    <string name="create_account_subtitle">Create your India Cyber Cafe account</string>
+    <string name="full_name">Full name</string>
+    <string name="full_name_hint">Full Name</string>
+    <string name="email_address">Email address</string>
+    <string name="email_address_hint">Email Address</string>
+    <string name="mobile_number">Mobile number</string>
+    <string name="mobile_number_hint">Mobile Number</string>
+    <string name="password">Password</string>
+    <string name="password_hint">Password</string>
+    <string name="create_account_button">Create account</string>
+    <string name="continue_with_google">Continue with Google</string>
+    <string name="already_have_account">Already have an account?</string>
+    <string name="login_action">Log in</string>
+
+    <string name="login_title">Log in</string>
+    <string name="login_subtitle">Sign in to your India Cyber Cafe account</string>
+    <string name="email_or_mobile">Email or mobile</string>
+    <string name="email_or_mobile_hint">Email or Mobile</string>
+    <string name="forgot_password">Forgot password?</string>
+    <string name="new_to_icc">New to India Cyber Cafe?</string>
+    <string name="create_account_action">Create account</string>
+
+    <string name="forgot_title">Forgot password?</string>
+    <string name="forgot_subtitle">Enter your registered email address or mobile number to recover your account.</string>
+    <string name="registered_email_or_mobile">Registered email or mobile number</string>
+    <string name="registered_email_or_mobile_hint">Registered Email or Mobile Number</string>
+    <string name="forgot_note">Accepts email or 10-digit Indian mobile (+91 / 91).</string>
+    <string name="send_reset_link">Send Password Reset Link</string>
+    <string name="back_to_login">← Back to Login</string>
+
+    <string name="logout">Log out</string>
 </resources>

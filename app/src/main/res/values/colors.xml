@@ -1,12 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Core Brand Palette -->
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="orange_start">#FF9933</color>
     <color name="orange_end">#FF7700</color>
+    <color name="brand_saffron">#FF9933</color>
+    <color name="brand_saffron_dark">#E87516</color>
     <color name="navy_blue">#000080</color>
+    <color name="brand_navy">#000080</color>
+    <color name="navy_dark">#17165C</color>
     <color name="blue_accent">#4B6CB7</color>
+
+    <!-- Global App Theme Colors -->
+    <!-- Screen background: #F8FAFC -->
+    <color name="screen_background">#F8FAFC</color>
     <color name="bg_light">#F8FAFC</color>
-    <color name="text_dark">#0F172A</color>
+
+    <!-- Card background: #FFFFFF -->
+    <color name="card_background">#FFFFFF</color>
+
+    <!-- Border: #E2E8F0 -->
+    <color name="border_color">#E2E8F0</color>
     <color name="border_light">#E2E8F0</color>
+
+    <!-- Primary text: #172033 -->
+    <color name="text_primary">#172033</color>
+    <color name="text_dark">#172033</color>
+
+    <!-- Secondary text: #64748B -->
+    <color name="text_secondary">#64748B</color>
+    <color name="ink_muted">#64748B</color>
 </resources>

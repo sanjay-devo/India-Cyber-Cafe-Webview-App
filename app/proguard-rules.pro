@@ -29,3 +29,11 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Keep User model class for Firebase Realtime Database
+-keep class com.indiacybercafe.app.models.** { *; }
+-keepclassmembers class com.indiacybercafe.app.models.** { *; }
+
+# Glide
+-keep public class * extends com.bumptech.glide.module.AppGlideModule
+-keep class com.bumptech.glide.GeneratedAppGlideModuleImpl { *; }
