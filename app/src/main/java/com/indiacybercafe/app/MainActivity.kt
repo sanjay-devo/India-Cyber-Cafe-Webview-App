@@ -22,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.firebase.auth.FirebaseAuth
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityMainBinding
 import org.json.JSONObject
@@ -36,6 +37,8 @@ import java.util.HashSet
 class MainActivity : BaseActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+
     private val webUrl = "https://b.indiacybercafe.com/?app_mode=1"
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var isExchangingCode = false
@@ -108,23 +111,32 @@ class MainActivity : BaseActivity() {
 
                 redeemExchangeCode(code)
                 return true
+            } else {
+                showAuthFailure("Missing exchange code in callback URL.")
+                return true
             }
         }
         return false
     }
 
     private fun redeemExchangeCode(code: String) {
+        if (code.isBlank()) {
+            showAuthFailure("Invalid authentication callback code.")
+            return
+        }
+
         isExchangingCode = true
         runOnUiThread {
             binding.layoutAuthLoading.visibility = View.VISIBLE
-            binding.tvAuthStatus.text = "Completing Google Sign-In...\nPlease wait"
+            binding.tvAuthStatus.text = "Exchanging authentication code...\nPlease wait"
             binding.layoutWebError.visibility = View.GONE
         }
 
         Thread {
             var conn: HttpURLConnection? = null
             try {
-                var endpointUrl = "https://b.indiacybercafe.com/api/auth/mobile-session-exchange"
+                // Primary code redemption endpoint
+                var endpointUrl = "https://b.indiacybercafe.com/api/auth/redeem-exchange-code"
                 conn = URL(endpointUrl).openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -135,7 +147,6 @@ class MainActivity : BaseActivity() {
 
                 val jsonBody = JSONObject().apply {
                     put("code", code)
-                    put("action", "redeem")
                 }
 
                 OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
@@ -145,9 +156,10 @@ class MainActivity : BaseActivity() {
 
                 var statusCode = conn.responseCode
 
+                // Fallback to /api/auth/mobile-session-exchange if 404/405
                 if (statusCode == 404 || statusCode == 405) {
                     conn.disconnect()
-                    endpointUrl = "https://b.indiacybercafe.com/api/auth/redeem-exchange-code"
+                    endpointUrl = "https://b.indiacybercafe.com/api/auth/mobile-session-exchange"
                     conn = URL(endpointUrl).openConnection() as HttpURLConnection
                     conn.requestMethod = "POST"
                     conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -156,8 +168,13 @@ class MainActivity : BaseActivity() {
                     conn.connectTimeout = 15000
                     conn.readTimeout = 15000
 
+                    val fallbackBody = JSONObject().apply {
+                        put("code", code)
+                        put("action", "redeem")
+                    }
+
                     OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
-                        writer.write(jsonBody.toString())
+                        writer.write(fallbackBody.toString())
                         writer.flush()
                     }
                     statusCode = conn.responseCode
@@ -175,21 +192,20 @@ class MainActivity : BaseActivity() {
                 if (statusCode in 200..299) {
                     val customToken = resJson.optString("customToken", resJson.optString("token", ""))
                     if (customToken.isNotEmpty()) {
-                        pendingCustomToken = customToken
                         runOnUiThread {
-                            binding.tvAuthStatus.text = "Authenticating session with Website..."
-                            binding.webView.loadUrl(webUrl)
+                            binding.tvAuthStatus.text = "Authenticating with Firebase..."
                         }
+                        authenticateFirebaseNative(customToken)
                     } else {
                         val errMsg = resJson.optString("error", "No custom token returned by server")
                         runOnUiThread {
-                            showAuthFailure(errMsg)
+                            showAuthFailure("Exchange error: $errMsg")
                         }
                     }
                 } else {
                     val errMsg = resJson.optString("error", resJson.optString("message", "HTTP $statusCode error"))
                     runOnUiThread {
-                        showAuthFailure(errMsg)
+                        showAuthFailure("Exchange error: $errMsg")
                     }
                 }
             } catch (e: Exception) {
@@ -200,6 +216,25 @@ class MainActivity : BaseActivity() {
                 conn?.disconnect()
             }
         }.start()
+    }
+
+    private fun authenticateFirebaseNative(customToken: String) {
+        auth.signInWithCustomToken(customToken)
+            .addOnSuccessListener {
+                pendingCustomToken = customToken
+                runOnUiThread {
+                    binding.tvAuthStatus.text = "Loading authenticated profile..."
+                    binding.webView.loadUrl(webUrl)
+                }
+            }
+            .addOnFailureListener { e ->
+                // Fallback to WebView session bootstrap even if native SDK fails locally
+                pendingCustomToken = customToken
+                runOnUiThread {
+                    binding.tvAuthStatus.text = "Loading website profile..."
+                    binding.webView.loadUrl(webUrl)
+                }
+            }
     }
 
     private fun showAuthFailure(message: String) {
@@ -434,6 +469,8 @@ class MainActivity : BaseActivity() {
     }
 
     fun performLogout() {
+        auth.signOut()
+
         val logoutScript = """
             (function() {
                 try {
