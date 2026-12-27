@@ -89,7 +89,9 @@ class MainActivity : BaseActivity() {
 
     private fun handleAuthCallbackIntent(intent: Intent?): Boolean {
         val data = intent?.data ?: return false
-        if (data.host == "b.indiacybercafe.com" && data.path?.startsWith("/app-auth/callback") == true) {
+        if (data.host == "b.indiacybercafe.com" &&
+            (data.path?.startsWith("/app-auth/open") == true || data.path?.startsWith("/app-auth/callback") == true)
+        ) {
             val code = data.getQueryParameter("code")
             if (!code.isNullOrEmpty() && !isExchangingCode) {
                 redeemExchangeCode(code)

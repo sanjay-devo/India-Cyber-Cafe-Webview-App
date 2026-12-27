@@ -46,7 +46,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Verified Android App Link for Auth Callback -->
+            <!-- Verified Android App Link for Auth Callback (/app-auth/open) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="b.indiacybercafe.com"
+                    android:pathPrefix="/app-auth/open" />
+            </intent-filter>
+
+            <!-- Verified Android App Link for Auth Callback (/app-auth/callback) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
