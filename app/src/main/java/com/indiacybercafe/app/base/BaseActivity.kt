@@ -3,7 +3,6 @@ package com.indiacybercafe.app.base
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
-import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -12,10 +11,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 /**
- * BaseActivity provides unified global functionality across all app activities:
- * - Edge-to-Edge transparency with light status bar and navigation bar styling.
- * - Window Insets handling for status bar & navigation bar spacing.
- * - Standardized header and back navigation setup.
+ * BaseActivity provides edge-to-edge system bar configuration and window insets
+ * handling across all activities in the app.
  */
 abstract class BaseActivity : AppCompatActivity() {
 
@@ -25,8 +22,8 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     /**
-     * Initializes edge-to-edge transparent system bars with dark icons suitable
-     * for the global light background (#F8FAFC).
+     * Initializes edge-to-edge transparent status bar and navigation bar with
+     * dark status bar icons suitable for light backgrounds (#F8FAFC).
      */
     protected open fun initEdgeToEdge() {
         enableEdgeToEdge(
@@ -44,32 +41,6 @@ abstract class BaseActivity : AppCompatActivity() {
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
             insets
-        }
-    }
-
-    /**
-     * Utility to set up screen header title and back navigation view.
-     */
-    protected fun setupHeader(
-        titleView: TextView? = null,
-        backButtonView: View? = null,
-        titleText: String? = null,
-        onBackClick: (() -> Unit)? = null
-    ) {
-        titleText?.let { titleView?.text = it }
-        backButtonView?.let { setupBackNavigation(it, onBackClick) }
-    }
-
-    /**
-     * Utility to bind back navigation to a view (e.g. back button / back text).
-     */
-    protected fun setupBackNavigation(backButtonView: View, onBackClick: (() -> Unit)? = null) {
-        backButtonView.setOnClickListener {
-            if (onBackClick != null) {
-                onBackClick()
-            } else {
-                onBackPressedDispatcher.onBackPressed()
-            }
         }
     }
 

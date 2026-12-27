@@ -1,102 +1,180 @@
 package com.indiacybercafe.app
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
-import android.widget.Toast
-import com.bumptech.glide.Glide
-import com.bumptech.glide.load.engine.DiskCacheStrategy
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.database.FirebaseDatabase
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
 import com.indiacybercafe.app.base.BaseActivity
 import com.indiacybercafe.app.databinding.ActivityMainBinding
-import com.indiacybercafe.app.utils.UserSessionManager
 
-import com.indiacybercafe.app.dialogs.OffcanvasMenuDialog
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : BaseActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private lateinit var sessionManager: UserSessionManager
+    private val webUrl = "https://b.indiacybercafe.com/"
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (fileUploadCallback == null) return@registerForActivityResult
+        val data = result.data
+        val resultUri = if (result.resultCode == RESULT_OK && data != null) {
+            val clipData = data.clipData
+            if (clipData != null) {
+                val list = mutableListOf<Uri>()
+                for (i in 0 until clipData.itemCount) {
+                    list.add(clipData.getItemAt(i).uri)
+                }
+                list.toTypedArray()
+            } else {
+                data.data?.let { arrayOf(it) }
+            }
+        } else {
+            null
+        }
+        fileUploadCallback?.onReceiveValue(resultUri)
+        fileUploadCallback = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        applyWindowInsets(binding.root)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.main) { v, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(systemBars.left, 0, systemBars.right, systemBars.bottom)
+            insets
+        }
 
-        sessionManager = UserSessionManager(this)
+        setupWebView()
+        setupListeners()
 
-        setupProfileHeader()
+        binding.webView.loadUrl(webUrl)
     }
 
-    override fun onResume() {
-        super.onResume()
-        setupProfileHeader()
-    }
+    private fun setupWebView() {
+        val settings = binding.webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.loadWithOverviewMode = true
+        settings.useWideViewPort = true
+        settings.setSupportZoom(true)
+        settings.builtInZoomControls = false
+        settings.allowFileAccess = true
+        settings.allowContentAccess = true
 
-    private fun setupProfileHeader() {
-        val user = sessionManager.getUser()
-        val currentUser = FirebaseAuth.getInstance().currentUser
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
 
-        if ((user != null && sessionManager.isLoggedIn()) || currentUser != null) {
-            binding.btnLoginHeader.visibility = View.GONE
-            binding.ivProfile.visibility = View.VISIBLE
+        binding.webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                binding.progressBar.visibility = View.VISIBLE
+                binding.layoutWebError.visibility = View.GONE
+            }
 
-            val profileImageUrl = when {
-                user != null && user.profileImage.isNotEmpty() -> user.profileImage
-                currentUser?.photoUrl != null -> {
-                    val url = currentUser.photoUrl.toString()
-                    if (user != null) {
-                        user.profileImage = url
-                        sessionManager.saveUserSession(user)
-                        FirebaseDatabase.getInstance().getReference("users")
-                            .child(user.uid)
-                            .child("profileImage")
-                            .setValue(url)
-                    }
-                    url
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                binding.progressBar.visibility = View.GONE
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    binding.progressBar.visibility = View.GONE
+                    binding.layoutWebError.visibility = View.VISIBLE
+                    binding.webView.visibility = View.GONE
                 }
-                else -> ""
             }
 
-            if (profileImageUrl.isNotEmpty()) {
-                Glide.with(this)
-                    .load(profileImageUrl)
-                    .diskCacheStrategy(DiskCacheStrategy.ALL)
-                    .placeholder(R.mipmap.ic_launcher_round)
-                    .error(R.mipmap.ic_launcher_round)
-                    .circleCrop()
-                    .into(binding.ivProfile)
-            } else {
-                binding.ivProfile.setImageResource(R.mipmap.ic_launcher_round)
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                if (url.startsWith("tel:") || url.startsWith("mailto:") || url.startsWith("whatsapp:") || url.startsWith("intent:")) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                    }
+                    return true
+                }
+                return false
+            }
+        }
+
+        binding.webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress < 100) {
+                    binding.progressBar.visibility = View.VISIBLE
+                } else {
+                    binding.progressBar.visibility = View.GONE
+                }
             }
 
-            binding.ivProfile.setOnClickListener {
-                showUserProfileDialog()
-            }
-        } else {
-            binding.ivProfile.visibility = View.GONE
-            binding.btnLoginHeader.visibility = View.VISIBLE
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                fileUploadCallback?.onReceiveValue(null)
+                fileUploadCallback = filePathCallback
 
-            binding.btnLoginHeader.setOnClickListener {
-                startActivity(Intent(this, LoginActivity::class.java))
+                val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "*/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+
+                try {
+                    fileChooserLauncher.launch(intent)
+                } catch (e: Exception) {
+                    fileUploadCallback = null
+                    return false
+                }
+                return true
             }
         }
     }
 
-    private fun showUserProfileDialog() {
-        val dialog = OffcanvasMenuDialog(this, sessionManager) {
-            sessionManager.logout()
-            FirebaseAuth.getInstance().signOut()
-            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
-            GoogleSignIn.getClient(this, gso).signOut()
-            Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show()
-            setupProfileHeader()
+    private fun setupListeners() {
+        binding.btnRetryWeb.setOnClickListener {
+            binding.layoutWebError.visibility = View.GONE
+            binding.webView.visibility = View.VISIBLE
+            binding.webView.loadUrl(webUrl)
         }
-        dialog.show()
+
+        handleCustomBackPress {
+            if (binding.webView.canGoBack()) {
+                binding.webView.goBack()
+            } else {
+                finish()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        binding.webView.destroy()
+        super.onDestroy()
     }
 }

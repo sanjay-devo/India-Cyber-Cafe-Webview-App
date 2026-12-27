@@ -36,7 +36,9 @@ class ForgotPasswordActivity : BaseActivity() {
             performPasswordReset()
         }
 
-        setupBackNavigation(binding.tvBackToLogin)
+        binding.tvBackToLogin.setOnClickListener {
+            finish()
+        }
     }
 
     private fun performPasswordReset() {
