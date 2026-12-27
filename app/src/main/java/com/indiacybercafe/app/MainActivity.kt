@@ -174,6 +174,7 @@ class MainActivity : BaseActivity() {
                                     window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
                                 })
                                 .catch(function(e) {
+                                    console.error('Custom token sign-in error:', e);
                                     window.location.href = 'https://b.indiacybercafe.com/?app_mode=1';
                                 });
                         } else {
@@ -241,7 +242,8 @@ class MainActivity : BaseActivity() {
 
                 // Intercept Google Login to open in Chrome Custom Tabs
                 if (isGoogleAuthUrl(url)) {
-                    launchChromeCustomTab(url)
+                    val targetUrl = if (url.contains("app_mode=")) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
+                    launchChromeCustomTab(targetUrl)
                     return true
                 }
 
@@ -291,19 +293,29 @@ class MainActivity : BaseActivity() {
     }
 
     private fun isGoogleAuthUrl(url: String): Boolean {
-        return url.contains("accounts.google.com") ||
-                url.contains("/api/auth/google-start") ||
-                url.contains("/auth/google") ||
-                url.contains("google.com/o/oauth2")
+        val lower = url.lowercase()
+        return lower.contains("accounts.google.com") ||
+                lower.contains("/api/auth/google-start") ||
+                lower.contains("/auth/google-start") ||
+                lower.contains("/auth/google") ||
+                lower.contains("google.com/o/oauth2")
     }
 
     fun launchChromeCustomTab(url: String) {
+        val targetUrl = if (url.contains("app_mode=")) {
+            url
+        } else if (url.contains("?")) {
+            "$url&app_mode=1"
+        } else {
+            "$url?app_mode=1"
+        }
+
         try {
             val builder = CustomTabsIntent.Builder()
             val customTabsIntent = builder.build()
-            customTabsIntent.launchUrl(this, Uri.parse(url))
+            customTabsIntent.launchUrl(this, Uri.parse(targetUrl))
         } catch (_: Exception) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
             startActivity(intent)
         }
     }
@@ -354,7 +366,8 @@ class MainActivity : BaseActivity() {
         @JavascriptInterface
         fun openGoogleLogin(url: String) {
             runOnUiThread {
-                launchChromeCustomTab(url)
+                val googleUrl = if (url.isNotEmpty()) url else "https://b.indiacybercafe.com/auth/google-start?app_mode=1"
+                launchChromeCustomTab(googleUrl)
             }
         }
 
