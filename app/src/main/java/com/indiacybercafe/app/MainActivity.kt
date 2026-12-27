@@ -47,6 +47,22 @@ class MainActivity : BaseActivity() {
 
     /** Code whose injection found window.ICCAppAuth undefined; retried once after onPageFinished. */
     private var injectRetryCode: String? = null
+    @Volatile private var pageLoading = false
+
+    /**
+     * True only for a loaded page of our own site that runs the SPA (and so window.ICCAppAuth).
+     * ROOT CAUSE: the website's Google button ran signInWithPopup/Redirect inside the WebView,
+     * which navigated the WebView to india-cyber-cafe.firebaseapp.com/__/auth/handler before
+     * accounts.google.com was intercepted. The code was then injected into that Firebase page
+     * (no ICCAppAuth, already finished, so no onPageFinished retry) and nothing ever reported.
+     */
+    private fun isOurSpaPage(url: String?): Boolean {
+        if (url.isNullOrEmpty()) return false
+        val u = Uri.parse(url)
+        val p = u.path ?: ""
+        return u.host == "b.indiacybercafe.com" &&
+                !p.startsWith("/auth/google-start") && !p.startsWith("/app-auth") && !p.startsWith("/__/auth")
+    }
 
     companion object {
         private const val TAG = "appAuthBridge"
@@ -154,13 +170,14 @@ class MainActivity : BaseActivity() {
      *  - no page yet         -> keep pendingCode and load the site, which pulls it on load
      */
     private fun deliverCode(code: String) {
-        if (!binding.webView.url.isNullOrEmpty()) {
+        val current = binding.webView.url
+        if (isOurSpaPage(current)) {
             authBridge.pendingCode = null
-            Log.d(TAG, "Delivery: inject (page loaded: ${binding.webView.url})")
+            Log.d(TAG, "Delivery: inject (page: $current, loading=$pageLoading)")
             binding.webView.post { injectRedeem(code, isRetry = false) }
         } else {
             authBridge.pendingCode = code
-            Log.d(TAG, "Delivery: pending (no page yet), loading $webUrl")
+            Log.d(TAG, "Delivery: pending (page not our site: $current), loading $webUrl")
             binding.webView.loadUrl(webUrl)
         }
     }
@@ -173,15 +190,16 @@ class MainActivity : BaseActivity() {
             Log.d(TAG, "Inject result=$res retry=$isRetry")
             if (res == "injected") {
                 injectRetryCode = null
-            } else if (!isRetry) {
+            } else if (!isRetry && pageLoading) {
                 // ICCAppAuth not ready yet: retry once after the next onPageFinished.
                 injectRetryCode = code
                 Log.d(TAG, "ICCAppAuth undefined, will retry after onPageFinished")
             } else {
-                // Retry also failed. The code was never redeemed, so hand it over via pull instead.
+                // Page finished without ICCAppAuth (or retry failed). Code was never redeemed,
+                // so hand it over via pull on a fresh load of our site.
                 injectRetryCode = null
                 authBridge.pendingCode = code
-                Log.d(TAG, "Retry injection failed, falling back to pending pull + reload")
+                Log.d(TAG, "ICCAppAuth missing (retry=$isRetry), falling back to pending pull + loadUrl")
                 binding.webView.loadUrl(webUrl)
             }
         }
@@ -290,6 +308,8 @@ class MainActivity : BaseActivity() {
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                pageLoading = true
+                Log.d(TAG, "onPageStarted url=$url")
                 if (!isAuthInProgress) {
                     binding.progressBar.visibility = View.VISIBLE
                     binding.layoutWebError.visibility = View.GONE
@@ -298,6 +318,7 @@ class MainActivity : BaseActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                pageLoading = false
                 binding.progressBar.visibility = View.GONE
                 Log.d(TAG, "onPageFinished url=$url")
                 injectRetryCode?.let { code ->
@@ -406,6 +427,8 @@ class MainActivity : BaseActivity() {
     private fun isGoogleAuthUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("accounts.google.com") ||
+                lower.contains("firebaseapp.com/__/auth") ||
+                lower.contains("/__/auth/handler") ||
                 lower.contains("/api/auth/google-start") ||
                 lower.contains("/auth/google-start") ||
                 lower.contains("/auth/google") ||
