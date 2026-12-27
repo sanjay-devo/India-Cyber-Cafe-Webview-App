@@ -7,6 +7,18 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <queries>
+        <!-- UPI intent (Razorpay webview_intent): lets checkout detect and open installed UPI apps -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="upi" />
+        </intent>
+        <package android:name="com.google.android.apps.nbu.paisa.user" />
+        <package android:name="com.phonepe.app" />
+        <package android:name="net.one97.paytm" />
+        <package android:name="in.org.npci.upiapp" />
+        <package android:name="com.dreamplug.androidapp" />
+        <package android:name="in.amazon.mShop.android.shopping" />
+        <package android:name="com.whatsapp" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="tel" />

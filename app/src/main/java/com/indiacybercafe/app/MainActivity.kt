@@ -398,12 +398,11 @@ class MainActivity : BaseActivity() {
                     return true
                 }
 
-                if (url.startsWith("tel:") || url.startsWith("mailto:") || url.startsWith("whatsapp:") || url.startsWith("intent:")) {
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                        startActivity(intent)
-                    } catch (_: Exception) {
-                    }
+                // Non-web schemes: UPI apps (Razorpay webview_intent), intent://, tel, mailto, whatsapp...
+                if (!url.startsWith("http://") && !url.startsWith("https://") &&
+                    !url.startsWith("about:") && !url.startsWith("javascript:") &&
+                    !url.startsWith("data:") && !url.startsWith("blob:")) {
+                    openExternalApp(url)
                     return true
                 }
                 return false
@@ -449,6 +448,37 @@ class MainActivity : BaseActivity() {
                     return false
                 }
                 return true
+            }
+        }
+    }
+
+    /** Launches UPI / intent:// / other app deep links; for intent:// falls back to browser_fallback_url or Play Store. */
+    private fun openExternalApp(url: String) {
+        try {
+            if (url.startsWith("intent:")) {
+                val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    component = null
+                    selector = null
+                }
+                try {
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    val fallback = intent.getStringExtra("browser_fallback_url")
+                    if (!fallback.isNullOrEmpty()) {
+                        binding.webView.loadUrl(fallback)
+                    } else intent.`package`?.let {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$it")))
+                    }
+                }
+            } else {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+            Log.d(TAG, "Opened external app for scheme ${url.substringBefore(':')}")
+        } catch (e: Exception) {
+            Log.d(TAG, "No app for ${url.substringBefore(':')}: ${e.localizedMessage}")
+            if (url.startsWith("upi:")) {
+                Toast.makeText(this, "No UPI app found on this device", Toast.LENGTH_SHORT).show()
             }
         }
     }
